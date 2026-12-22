@@ -3,9 +3,11 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -52,7 +54,12 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 	if err != nil {
 		panic(err)
 	}
-	s.mux.Handle("GET /", http.FileServerFS(files))
+	tag := etag(files)
+	serve := http.FileServerFS(files)
+	s.mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Etag", tag)
+		serve.ServeHTTP(w, r)
+	})
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
 	s.mux.HandleFunc("GET /api/me", s.me)
 	s.mux.HandleFunc("POST /api/apply", s.user(s.apply))
@@ -68,6 +75,19 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 	s.mux.HandleFunc("GET /api/admin/overview", s.admin(s.overview))
 	s.mux.HandleFunc("POST /api/admin/users/{user}/{action}", s.admin(s.decide))
 	return s
+}
+
+// etag 是全部靜態檔的雜湊：改版就變，沒改版瀏覽器不用重新下載。
+func etag(files fs.FS) string {
+	h := sha256.New()
+	fs.WalkDir(files, ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, _ := fs.ReadFile(files, p)
+			h.Write(b)
+		}
+		return nil
+	})
+	return fmt.Sprintf(`"%x"`, h.Sum(nil)[:8])
 }
 
 func (s *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {

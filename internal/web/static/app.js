@@ -1,0 +1,413 @@
+import { draw } from './terrain.js';
+
+const $ = s => document.querySelector(s), page = $('#page'), top = $('#top');
+let me = {}, leave = [], token = 0; // leave：離開這頁時要收掉的東西
+
+// ---- 小工具。所有內容都用文字節點放進去，不會被當成 HTML
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e && typeof v !== 'string') e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat(9).filter(k => k != null && k !== false));
+  return e;
+}
+const gb = mb => +(mb / 1024).toFixed(1) + ' GB';
+const when = t => new Date(t * 1000).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+
+async function api(path, body) {
+  let r;
+  try {
+    r = await fetch('/api' + path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) });
+  } catch { throw new Error('網路不通，檢查一下連線再試'); }
+  const j = await r.json().catch(() => ({}));
+  if (r.ok) return j;
+  if (r.status === 401 && path !== '/me') { me = {}; go(); }
+  throw Object.assign(new Error(j.error || '出了點問題，請稍後再試'), { status: r.status });
+}
+
+let toastTimer;
+function toast(text) {
+  $('#toast').textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('#toast').textContent = '', 4000);
+}
+
+// 按下去到做完之前不能再按
+async function busy(btn, f) {
+  btn.disabled = true;
+  try { return await f(); } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+}
+
+// 每隔幾秒做一次；頁面切到背景就停
+function every(sec, f) {
+  const tick = () => { if (!document.hidden) f(); };
+  const id = setInterval(tick, sec * 1000);
+  document.addEventListener('visibilitychange', tick);
+  leave.push(() => { clearInterval(id); document.removeEventListener('visibilitychange', tick); });
+}
+
+// ---- 世界
+const NAMES = { installing: '安裝中', starting: '啟動中', running: '運作中', stopping: '關機中', stopped: '已關機', error: '出錯了', suspended: '停權中', unknown: '狀態不明' };
+const stateTag = s => h('span', { class: 'state', 'data-s': s }, h('i'), NAMES[s] || s);
+const up = v => ['installing', 'starting', 'running'].includes(v.state) || v.started_at > 0;
+
+function land(seed, state, started) {
+  const c = h('canvas', { 'aria-hidden': 'true' });
+  const paint = () => {
+    const min = started ? (Date.now() / 1000 - started) / 60 : 0;
+    draw(c, seed, state, state === 'installing' ? .3 + .6 * (1 - Math.exp(-min / 4)) : 1); // 越裝越完整，但不假裝知道進度
+  };
+  const o = new ResizeObserver(paint);
+  o.observe(c);
+  leave.push(() => o.disconnect());
+  return c;
+}
+
+function meter(label, used, max, text) {
+  const n = max > 0 ? Math.min(10, Math.ceil(used / max * 10)) : 0;
+  return h('div', { class: 'meter' + (used / max > .9 ? ' hot' : '') }, h('b', {}, label),
+    h('div', { class: 'bar', 'aria-hidden': 'true' }, Array.from({ length: 10 }, (_, i) => h('i', { class: i < n ? 'on' : '' }))),
+    h('span', {}, text));
+}
+
+function address(v) {
+  return h('div', { class: 'addr' }, h('span', {}, v.address),
+    h('button', { type: 'button', class: 'quiet', onclick: async () => {
+      try { await navigator.clipboard.writeText(v.address); toast('已複製，貼到 Minecraft 的「伺服器位址」'); }
+      catch { toast('沒辦法自動複製，長按網址選取'); }
+    } }, '複製'));
+}
+
+const usage = v => [meter('記憶體', v.mem_used_mb, v.mem_mb, `${+(v.mem_used_mb / 1024).toFixed(1)} / ${gb(v.mem_mb)}`),
+  meter('CPU', v.cpu_percent, v.cpu * 100, Math.round(v.cpu_percent / v.cpu) + '%')];
+
+function minutes(v) {
+  const m = Math.floor((Date.now() / 1000 - v.started_at) / 60);
+  return m < 1 ? '剛開始' : `已經 ${m} 分鐘`;
+}
+const why = v => v.state === 'error' && h('div', { class: 'why', }, h('p', {}, v.reason),
+  v.last_lines?.length > 0 && h('pre', {}, v.last_lines.join('\n')));
+
+// ---- 各頁
+function welcome() {
+  const art = land('on4g-mc', 'running');
+  page.replaceChildren(h('div', { class: 'land full' }, art,
+    h('div', { class: 'pitch' }, h('h1', {}, h('span', {}, '你的模組世界，'), h('span', {}, '開在這裡')),
+      h('p', {}, '選一個模組包、取個名字，幾分鐘後朋友就能連進來。'),
+      h('a', { class: 'btn', href: me.login_url }, '用 on4g 帳號登入')),
+    h('ol', { class: 'layers' },
+      h('li', {}, h('h3', {}, '先申請'), h('p', {}, '說一下想玩什麼、幾個人。管理員看過就會給你額度。')),
+      h('li', {}, h('h3', {}, '選模組包'), h('p', {}, '貼上 Modrinth 或 CurseForge 的網址，安裝和開機都自動做完。')),
+      h('li', {}, h('h3', {}, '貼網址進遊戲'), h('p', {}, '每台都有自己的網址，貼到 Minecraft 的多人遊戲就能連。')))));
+}
+
+function applyPage() {
+  if (me.status === 'pending') {
+    page.replaceChildren(h('div', { class: 'stack narrow' }, h('h1', {}, '等管理員審核'),
+      h('p', {}, '申請已經送出。結果會寄到你的 on4g 信箱，回到這一頁也看得到。')));
+    every(20, async () => { const m = await api('/me'); if (m.status !== me.status) go(); });
+    return;
+  }
+  const err = h('p', { class: 'alert', role: 'alert', hidden: true });
+  const want = h('textarea', { id: 'want', maxLength: 500, placeholder: '例如：Create 模組包，想跟朋友蓋工廠' });
+  const people = h('input', { id: 'people', type: 'number', inputmode: 'numeric', min: '1', max: '50' });
+  const need = h('input', { id: 'need', maxLength: 500, placeholder: '不確定可以不填' });
+  const send = h('button', {}, '送出申請');
+  page.replaceChildren(h('div', { class: 'stack narrow' }, h('h1', {}, '申請開伺服器'),
+    me.status === 'denied' && h('div', { class: 'alert' }, h('p', {}, '上次沒有通過，修改後可以再申請。原因：'), h('p', { class: 'quote' }, me.reason)),
+    h('form', { noValidate: true, onsubmit: e => {
+      e.preventDefault();
+      err.hidden = true;
+      send.disabled = true;
+      api('/apply', { want: want.value, need: need.value, people: Math.round(+people.value) || 0 })
+        .then(go, x => { err.textContent = x.message; err.hidden = false; send.disabled = false; });
+    } },
+    h('div', { class: 'field' }, h('label', { for: 'want' }, '想玩什麼'), want),
+    h('div', { class: 'field' }, h('label', { for: 'people' }, '大概幾個人'), people),
+    h('div', { class: 'field' }, h('label', { for: 'need' }, '需要多少資源'), need, h('p', { class: 'hint' }, '大型模組包通常要 6 GB 以上的記憶體。')),
+    err, h('div', {}, send))));
+}
+
+const left = () => ({ servers: me.quota.servers - me.used.servers, mem: me.quota.mem_mb - me.used.mem_mb,
+  disk: me.quota.disk_gb - me.used.disk_gb, cpu: Math.round((me.quota.cpu - me.used.cpu) * 2) / 2 });
+const canCreate = () => { const l = left(); return me.status === 'approved' && l.servers > 0 && l.mem >= 1024 && l.disk >= 5 && l.cpu >= .5; };
+
+function listPage() {
+  const box = h('div', { class: 'stack' });
+  let last = '';
+  const load = async () => {
+    const mine = token;
+    let d;
+    try { d = await api('/servers'); } catch (e) { if (!last && mine === token) box.replaceChildren(h('p', { class: 'alert' }, e.message)); return; }
+    const now = JSON.stringify(d);
+    if (mine !== token || now === last) return;
+    last = now;
+    const focus = document.activeElement?.getAttribute('href');
+    const add = canCreate() && h('a', { class: 'btn', href: '#/new' }, '開一台');
+    box.replaceChildren(...[
+      me.status === 'suspended' && h('div', { class: 'alert' }, h('p', {}, '你的帳號目前停權，伺服器都關著，資料還在。原因：'), h('p', { class: 'quote' }, me.reason)),
+      d.notice && h('p', { class: 'alert' }, d.notice + '。名單還在，等一下會自動再試。'),
+      h('div', { class: 'bar-head' }, h('h1', {}, '我的伺服器'), add),
+      me.status === 'approved' && h('p', { class: 'hint' }, `用了 ${me.used.servers} / ${me.quota.servers} 台、記憶體 ${me.used.mem_mb / 1024} / ${gb(me.quota.mem_mb)}、CPU ${me.used.cpu} / ${me.quota.cpu} 核、硬碟 ${me.used.disk_gb} / ${me.quota.disk_gb} GB。`,
+        !canCreate() && '想再開一台，要先刪掉一台或請管理員調高額度。'),
+      d.servers.length ? h('div', { class: 'worlds' }, d.servers.map(world))
+        : h('div', { class: 'stack' }, h('p', {}, '還沒有伺服器。選一個模組包，幾分鐘後就能連進去。')),
+    ].filter(Boolean));
+    if (focus) box.querySelector(`a[href="${focus}"]`)?.focus({ preventScroll: true });
+  };
+  page.replaceChildren(box);
+  load();
+  every(5, load);
+}
+
+function world(v) {
+  return h('article', { class: 'world' }, land(v.id, v.state, v.started_at), h('div', { class: 'under' },
+    h('div', { class: 'title' }, h('h2', {}, h('a', { href: '#/s/' + v.id }, v.name)), stateTag(v.state)),
+    v.state === 'running' ? usage(v)[0] : v.state === 'error' ? h('p', { class: 'note' }, v.reason)
+      : h('p', { class: 'note' }, v.state === 'installing' ? minutes(v) : `${gb(v.mem_mb)} 記憶體，Minecraft ${v.version}`)));
+}
+
+function newPage() {
+  const l = left(), maxMem = Math.floor(l.mem / 512) * 512;
+  if (!canCreate()) {
+    page.replaceChildren(h('div', { class: 'stack narrow' }, h('h1', {}, '額度用完了'),
+      h('p', {}, '刪掉一台，或請管理員把額度調高，就能再開新的。'), h('a', { href: '#/' }, '回到我的伺服器')));
+    return;
+  }
+  const err = h('p', { class: 'alert', role: 'alert', hidden: true }), full = h('p', { class: 'alert', hidden: true });
+  const radio = (name, value, text, on) => h('label', {}, h('input', { type: 'radio', name, value, checked: !!on, onchange: sync }), text);
+  const name = h('input', { id: 'name', maxLength: 20, autocapitalize: 'none', autocomplete: 'off', spellcheck: false, oninput: sync, placeholder: 'create-amy' });
+  const pack = h('input', { id: 'pack', type: 'url', autocomplete: 'off', placeholder: 'https://modrinth.com/modpack/…' });
+  const version = h('input', { id: 'version', list: 'versions', autocomplete: 'off', placeholder: '1.20.1' });
+  const players = h('input', { id: 'players', autocapitalize: 'none', autocomplete: 'off', spellcheck: false, placeholder: 'Steve_1, Alex_2' });
+  const slider = (id, min, max, step, value) => h('input', { id, type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), oninput: sync });
+  const mem = slider('mem', 2048, maxMem, 512, Math.min(maxMem, 4096)), cpu = slider('cpu', .5, l.cpu, .5, Math.max(.5, Math.floor(l.cpu / l.servers * 2) / 2)), disk = slider('disk', 5, l.disk, 1, Math.min(l.disk, Math.max(5, Math.floor(l.disk / l.servers)), 15));
+  const out = { mem: h('output', { for: 'mem' }), cpu: h('output', { for: 'cpu' }), disk: h('output', { for: 'disk' }) };
+  const addr = h('p', { class: 'hint' }), eula = h('input', { type: 'checkbox', id: 'eula' });
+  const art = h('div', { class: 'world full' });
+  const form = h('form', { noValidate: true });
+  const mode = () => form.elements.mode?.value || 'pack', loader = () => form.elements.loader?.value || 'forge';
+  const packBox = h('div', { class: 'field' }, h('label', { for: 'pack' }, '模組包網址'), pack, h('p', { class: 'hint' }, '到 Modrinth 或 CurseForge 找到模組包，把網址貼過來。'));
+  const loaderBox = h('fieldset', {}, h('legend', {}, '模組載入器'), h('div', { class: 'pick' },
+    radio('loader', 'forge', 'Forge', true), radio('loader', 'neoforge', 'NeoForge'), radio('loader', 'fabric', 'Fabric'), radio('loader', 'vanilla', '原版')));
+  const send = h('button', {}, '開伺服器');
+  let shown, free = Infinity;
+  function sync() {
+    const custom = mode() === 'custom';
+    packBox.hidden = custom; loaderBox.hidden = !custom;
+    mem.min = custom && loader() === 'vanilla' ? '1024' : String(Math.min(2048, maxMem));
+    out.mem.textContent = gb(+mem.value); out.cpu.textContent = cpu.value + ' 核'; out.disk.textContent = disk.value + ' GB';
+    const n = name.value.trim();
+    addr.textContent = n ? `網址會是 ${n.toLowerCase()}.mc.on4g.org` : '3 到 20 個字，小寫英文、數字和 -。網址會用到它。';
+    full.hidden = +mem.value <= free;
+    full.textContent = `主機目前只剩 ${gb(free === Infinity ? 0 : free)} 記憶體。還是可以先建好，等別人關機後再開。`;
+    if (shown !== n) { shown = n; art.replaceChildren(land(n || 'new', 'running')); }
+  }
+  form.append(...[
+    h('fieldset', {}, h('legend', {}, '要裝什麼'), h('div', { class: 'pick' }, radio('mode', 'pack', '現成的模組包', true), radio('mode', 'custom', '自己配'))),
+    packBox, loaderBox,
+    h('div', { class: 'field' }, h('label', { for: 'version' }, '遊戲版本'), version,
+      h('datalist', { id: 'versions' }, ['1.21.1', '1.20.1', '1.19.2', '1.18.2', '1.16.5', '1.12.2'].map(v => h('option', { value: v }))),
+      h('p', { class: 'hint' }, '要跟模組包支援的版本一樣。')),
+    h('div', { class: 'field' }, h('label', { for: 'name' }, '名字'), name, addr),
+    h('div', { class: 'field' }, h('label', { for: 'players' }, '一起玩的人'), players,
+      h('p', { class: 'hint' }, '填 Minecraft ID，用逗號隔開。只有名單上的人進得來，第一個人是管理者。')),
+    h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'mem' }, '記憶體'), out.mem), mem, h('p', { class: 'hint' }, '小型模組包 4 GB，大型的 6 GB 以上。')),
+    h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'cpu' }, 'CPU'), out.cpu), cpu),
+    h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'disk' }, '硬碟'), out.disk), disk),
+    full,
+    h('div', { class: 'agree' }, eula, h('label', { for: 'eula' }, '我同意 ', h('a', { href: 'https://www.minecraft.net/eula', target: '_blank', rel: 'noopener' }, 'Minecraft EULA'))),
+    err, h('div', {}, send)]);
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    err.hidden = true;
+    send.disabled = true;
+    const custom = mode() === 'custom', url = pack.value.trim();
+    try {
+      const r = await api('/servers', { name: name.value.trim(), version: version.value.trim(),
+        kind: custom ? loader() : url.includes('curseforge.com') ? 'curseforge' : 'modrinth', pack: custom ? '' : url,
+        players: players.value.split(/[\s,，、]+/).filter(Boolean), mem_mb: +mem.value, cpu: +cpu.value, disk_gb: +disk.value, eula: eula.checked });
+      if (r.notice) toast(r.notice);
+      location.hash = '#/s/' + r.id;
+    } catch (x) { err.textContent = x.message; err.hidden = false; send.disabled = false; }
+  });
+  page.replaceChildren(h('div', { class: 'stack narrow' }, h('h1', {}, '開一台新的'), art, form));
+  sync();
+  api('/servers').then(d => { if (!d.notice) { free = d.free_mb; sync(); } }, () => {});
+}
+
+const KIND = { vanilla: '原版', forge: 'Forge', neoforge: 'NeoForge', fabric: 'Fabric', modrinth: 'Modrinth 模組包', curseforge: 'CurseForge 模組包' };
+
+function serverPage(id) {
+  const hero = h('section', { class: 'world hero on-stone' });
+  const con = h('div', { class: 'console', role: 'log', 'aria-label': '主控台', tabindex: '0' }), line = h('input', { 'aria-label': '指令', autocapitalize: 'none', autocomplete: 'off', spellcheck: false, placeholder: '例如 list 或 say 哈囉' });
+  const sendBtn = h('button', { class: 'quiet' }, '送出');
+  const say = h('form', { class: 'say', onsubmit: async e => {
+    e.preventDefault();
+    const text = line.value.trim();
+    if (!text) return;
+    print('> ' + text, 'mine');
+    line.value = '';
+    try { for (const l of (await api(`/servers/${id}/command`, { line: text })).output.split('\n')) if (l.trim()) print(l, 'mine'); }
+    catch (x) { print(x.message, 'err'); }
+  } }, line, sendBtn);
+  const setBox = h('div', { hidden: true }), conBox = h('div', {}, con, say);
+  const tabs = [['主控台', conBox], ['設定', setBox]].map(([text, box], i, all) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(!i), onclick: e => {
+    for (const b of e.target.parentNode.children) b.setAttribute('aria-selected', String(b === e.target));
+    for (const [, x] of all) x.hidden = x !== box;
+  } }, text));
+  page.replaceChildren(h('div', { class: 'full on-stone' }, hero, h('div', { class: 'tabs', role: 'tablist' }, tabs), h('div', { class: 'deep' }, conBox, setBox)));
+
+  function print(text, cls) {
+    const stick = con.scrollHeight - con.scrollTop - con.clientHeight < 40;
+    con.append(h('div', { class: cls || (/\bERROR\b|Exception/.test(text) ? 'err' : /\bWARN/.test(text) ? 'warn' : '') }, text));
+    while (con.childNodes.length > 1000) con.firstChild.remove();
+    if (stick) con.scrollTop = con.scrollHeight;
+  }
+  let es, opened = null;
+  const close = () => { es?.close(); es = null; };
+  leave.push(close);
+  function listen(v) { // 每次開機重新接一次；關機後留著最後的內容
+    if (v.state === 'suspended' || v.started_at === opened) return;
+    opened = v.started_at;
+    close();
+    es = new EventSource(`/api/servers/${id}/console`);
+    es.onopen = () => con.replaceChildren();
+    es.onmessage = e => print(JSON.parse(e.data));
+    es.addEventListener('end', close);
+  }
+
+  const act = (name, text, cls) => h('button', { type: 'button', class: cls, onclick: e => busy(e.target, async () => { await api(`/servers/${id}/${name}`, {}); await load(); }) }, text);
+  // 每一塊只在內容變了才換，不然每次更新都會搶走鍵盤焦點和選取的文字
+  const slot = cls => { const e = h('div', { class: cls }); let key; return [e, (k, make) => { if (k !== key) { key = k; e.replaceChildren(...[make()].flat(9).filter(Boolean)); } }]; };
+  const [artBox, setArt] = slot(), [titleBox, setTitle] = slot(), [addrBox, setAddr] = slot(), [info, setInfo] = slot('info'), [acts, setActs] = slot();
+  hero.append(artBox, h('div', { class: 'under' }, titleBox, addrBox, info, acts));
+  let built = false;
+  const load = async () => {
+    const mine = token;
+    let v;
+    try { v = await api('/servers/' + id); } catch (e) {
+      if (mine === token && e.status === 404) { page.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, '找不到這台伺服器'), h('a', { href: '#/' }, '回到我的伺服器'))); leave.forEach(f => f()); leave = []; }
+      return;
+    }
+    if (mine !== token) return;
+    const minute = v.state === 'installing' ? Date.now() / 6e4 | 0 : '';
+    const off = v.state === 'stopped' || v.state === 'error' && !v.started_at;
+    setArt(v.state + minute, () => land(v.id, v.state, v.started_at));
+    setTitle(v.state, () => h('div', { class: 'title' }, h('h1', {}, v.name), stateTag(v.state)));
+    setAddr(v.address, () => address(v));
+    setInfo(JSON.stringify(v) + minute, () => [v.notice && h('p', { class: 'note' }, v.notice + '，等一下會自動再試。'),
+      v.state === 'installing' && h('p', { class: 'note' }, `${minutes(v)}。大型模組包第一次安裝可能要 10 分鐘以上，可以先離開這一頁。`),
+      v.state === 'suspended' && h('p', { class: 'note' }, '帳號停權期間不能操作，資料還在。'),
+      why(v), up(v) && usage(v)]);
+    setActs(v.state + off, () => v.state !== 'suspended' && v.state !== 'unknown' && v.state !== 'stopping' && h('div', { class: 'row' },
+        off ? act('start', '開機') : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));
+    line.disabled = sendBtn.disabled = v.state !== 'running';
+    if (!built) {
+      built = true;
+      const row = (k, t) => [h('dt', {}, k), h('dd', {}, t)];
+      setBox.append(h('dl', { class: 'facts' }, row('類型', KIND[v.kind]), v.pack && row('模組包', v.pack), row('遊戲版本', v.version), row('可以進來的人', v.players.join('、')),
+        row('記憶體', gb(v.mem_mb)), row('CPU', v.cpu + ' 核'), row('硬碟', v.disk_gb + ' GB'), v.owner !== me.username && row('擁有者', v.owner)),
+        h('p', { class: 'note' }, '建好以後還不能改設定。要換版本或資源，先刪掉再開一台。'),
+        h('div', { class: 'bye' }, h('p', { class: 'note' }, '刪除後網址馬上失效，檔案會先留 7 天，要救回來請找管理員。'),
+          h('button', { type: 'button', class: 'danger', onclick: () => remove(v) }, '刪除這台')));
+    }
+    listen(v);
+  };
+  load();
+  every(5, load);
+}
+
+function remove(v) {
+  const input = h('input', { 'aria-label': '伺服器的名字', autocapitalize: 'none', autocomplete: 'off', spellcheck: false, oninput: () => yes.disabled = input.value.trim() !== v.name });
+  const yes = h('button', { type: 'button', class: 'danger', disabled: true, onclick: async () => {
+    yes.disabled = true;
+    yes.textContent = '正在關機並刪除';
+    try { await api(`/servers/${v.id}/delete`, { name: v.name }); d.close(); toast('刪除了 ' + v.name); location.hash = '#/'; }
+    catch (x) { toast(x.message); yes.textContent = '刪除'; yes.disabled = false; }
+  } }, '刪除');
+  const d = h('dialog', { onclose: () => d.remove() }, h('div', { class: 'stack' }, h('h2', {}, '刪除 ' + v.name),
+    h('p', {}, `輸入 ${v.name} 確認。伺服器會關機，網址馬上失效。`), input,
+    h('div', { class: 'row' }, yes, h('button', { type: 'button', class: 'quiet', onclick: () => d.close() }, '先不要'))));
+  document.body.append(d);
+  d.showModal();
+}
+
+// ---- 管理
+const DID = { apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
+let n = 0;
+function quotaForm(q) {
+  const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };
+  const [a, A] = f('伺服器（台）', q.servers, '1'), [b, B] = f('記憶體（GB）', q.mem_mb / 1024, '0.5'), [c, C] = f('CPU（核）', q.cpu, '0.5'), [d, D] = f('硬碟（GB）', q.disk_gb, '1');
+  return [h('div', { class: 'quota' }, A, B, C, D), () => ({ servers: Math.round(+a.value), mem_mb: Math.round(b.value * 1024), cpu: +c.value, disk_gb: Math.round(+d.value) })];
+}
+function reasonField(label) {
+  const id = 'r' + ++n, i = h('input', { id, maxLength: 200, placeholder: '對方會看到' });
+  return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)];
+}
+
+async function adminPage() {
+  const mine = token;
+  let d;
+  try { d = await api('/admin/overview'); } catch (e) { if (mine === token) page.replaceChildren(h('p', { class: 'alert' }, e.message)); return; }
+  if (mine !== token) return;
+  const decide = (u, action, text, cls, body) => h('button', { type: 'button', class: cls, onclick: e => busy(e.target, async () => {
+    await api(`/admin/users/${encodeURIComponent(u.username)}/${action}`, body());
+    toast(`${text}了 ${u.username}`);
+    const y = scrollY;
+    await adminPage();
+    scrollTo(0, y);
+  }) }, text);
+  const wait = d.users.filter(u => u.status === 'pending'), rest = d.users.filter(u => ['approved', 'suspended', 'denied'].includes(u.status));
+  page.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, '管理'),
+    d.notice && h('p', { class: 'alert' }, d.notice),
+    h('div', { class: 'host' }, meter('記憶體', d.host.used_mb, d.host.pool_mb, `${+(d.host.used_mb / 1024).toFixed(1)} / ${gb(d.host.pool_mb)}`), h('p', { class: 'note' }, `硬碟還能分出 ${d.host.disk_free_gb} GB`)),
+    h('section', {}, h('h2', {}, wait.length ? `等你審核（${wait.length}）` : '沒有待審的申請'), wait.map(u => {
+      const [grid, quota] = quotaForm(d.default_quota), [r, rBox] = reasonField('退回的原因');
+      return h('article', { class: 'applicant' }, h('div', { class: 'slide' }, h('b', {}, u.username), h('span', { class: 'hint' }, when(u.applied_at))),
+        h('p', { class: 'quote' }, u.want), h('p', { class: 'hint' }, `${u.people} 個人` + (u.need ? `，資源：${u.need}` : '')),
+        grid, rBox, h('div', { class: 'row' }, decide(u, 'approve', '核准', '', () => ({ quota: quota() })), decide(u, 'deny', '退回', 'quiet', () => ({ reason: r.value }))));
+    })),
+    h('section', {}, h('h2', {}, '全部伺服器'), d.servers.length ? h('div', { class: 'lines' }, d.servers.map(v =>
+      h('div', {}, h('a', { href: '#/s/' + v.id }, v.name), h('span', { class: 'row' }, h('span', { class: 'hint' }, `${v.owner}，${gb(v.mem_mb)}`), stateTag(v.state))))) : h('p', { class: 'hint' }, '還沒有人開。')),
+    h('section', {}, h('h2', {}, '使用者'), rest.map(u => {
+      const [grid, quota] = quotaForm(u.quota.servers ? u.quota : d.default_quota), [r, rBox] = reasonField('停權的原因');
+      return h('div', { class: 'person' }, h('details', {}, h('summary', {}, h('b', {}, u.username),
+        h('span', { class: 'hint' }, u.status === 'suspended' ? '停權中' : u.status === 'denied' ? '沒有通過' : `${u.quota.servers} 台，${gb(u.quota.mem_mb)}`)),
+      h('div', {}, u.reason && h('p', { class: 'quote' }, '原因：' + u.reason),
+        u.status === 'approved' && [grid, h('div', {}, decide(u, 'quota', '調整額度', '', () => ({ quota: quota() }))), rBox, h('div', {}, decide(u, 'suspend', '停權', 'danger', () => ({ reason: r.value })))],
+        u.status === 'suspended' && h('div', {}, decide(u, 'resume', '恢復', '', () => ({})))) ));
+    })),
+    h('section', {}, h('h2', {}, '最近的操作'), h('div', { class: 'lines' }, d.audit.slice(0, 30).map(a =>
+      h('div', {}, h('span', {}, `${a.actor} ${DID[a.action] || a.action} ${a.actor === a.target ? '' : a.target}${a.detail ? '：' + a.detail : ''}`), h('span', { class: 'hint' }, when(a.at))))))));
+}
+
+// ---- 換頁
+async function go() {
+  const mine = ++token;
+  leave.forEach(f => f());
+  leave = [];
+  document.querySelector('dialog')?.close();
+  try { const m = await api('/me'); if (mine !== token) return; me = m; } catch (e) {
+    if (mine === token) page.replaceChildren(h('p', { class: 'alert' }, e.message));
+    return;
+  }
+  const at = location.hash.slice(1) || '/';
+  const link = (href, text) => h('a', { href: '#' + href, 'aria-current': at === href ? 'page' : null }, text);
+  top.replaceChildren(h('a', { class: 'home', href: '#/' }, 'on4g 開服'), h('nav', { 'aria-label': '主要' },
+    me.username ? [me.admin && [link('/', '我的伺服器'), link('/admin', '管理')]] : h('a', { href: me.login_url }, '登入')));
+  const s = at.match(/^\/s\/([0-9a-f]{12})$/);
+  scrollTo(0, 0);
+  if (!me.username) welcome();
+  else if (at === '/admin' && me.admin) await adminPage();
+  else if (s) serverPage(s[1]);
+  else if (!['approved', 'suspended'].includes(me.status)) applyPage();
+  else if (at === '/new') newPage();
+  else listPage();
+}
+addEventListener('hashchange', () => { go(); page.focus({ preventScroll: true }); });
+go();

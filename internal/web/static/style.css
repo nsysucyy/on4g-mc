@@ -1,0 +1,135 @@
+/* 整頁是一個地層剖面：上面是天空和地表，資訊在石層，主控台在最深的基岩。 */
+@font-face { font-family: Pixel; src: url(pixel.woff2) format("woff2"); font-display: swap; }
+:root {
+  --air: #e8eff2; --card: #fff; --ink: #1f292f; --dim: #55636b; --line: #c3cfd5;
+  --lapis: #2b56a8; --on-lapis: #fff; --grass: #3f7424; --ember: #a83a1c;
+  --stone: #343c42; --stone-2: #434d54; --on-stone: #f1f4f5; --on-stone-dim: #b9c4ca;
+  --bedrock: #171c20; --lamp: #ffd479;
+  --px: Pixel, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --air: #1c252e; --card: #26313b; --ink: #e8eef1; --dim: #a3b1ba; --line: #3d4a55;
+    --lapis: #8fb2f5; --on-lapis: #10203f; --grass: #93cf6d; --ember: #ff9a7a; }
+}
+* { box-sizing: border-box; margin: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body { background: var(--air); color: var(--ink); min-height: 100dvh; display: flex; flex-direction: column;
+  font: 16px/1.65 system-ui, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+h1, h2, h3, .px { font-family: var(--px); font-weight: 400; line-height: 1.35; text-wrap: balance; }
+h1 { font-size: 24px; } h2 { font-size: 24px; } h3 { font-size: 18px; }
+a { color: var(--lapis); text-underline-offset: 3px; }
+p { text-wrap: pretty; }
+:focus-visible { outline: 3px solid var(--lapis); outline-offset: 2px; }
+#page:focus { outline: none; }
+[hidden] { display: none !important; }
+
+header, main, footer { width: 100%; max-width: 880px; margin-inline: auto; padding-inline: max(16px, env(safe-area-inset-left)); }
+header { display: flex; align-items: center; gap: 4px; min-height: 60px; }
+header .home { font: 24px/1 var(--px); color: var(--ink); text-decoration: none; margin-right: auto; padding: 12px 0; }
+header nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; color: var(--ink); text-decoration: none; }
+header nav a[aria-current] { box-shadow: inset 0 -3px var(--lapis); }
+main { flex: 1; padding-bottom: 48px; }
+footer { padding-block: 20px calc(20px + env(safe-area-inset-bottom)); color: var(--dim); font-size: 14px; display: flex; flex-wrap: wrap; gap: 4px 20px; }
+
+/* 按鈕像方塊：底邊厚一點，按下去會沉 */
+.btn, button { font: inherit; font-weight: 600; min-height: 46px; padding: 8px 18px; border: 0; border-radius: 3px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; text-decoration: none; white-space: nowrap;
+  background: var(--lapis); color: var(--on-lapis); box-shadow: inset 0 -4px rgb(0 0 0 / .24); }
+.btn:active, button:active { box-shadow: inset 0 3px rgb(0 0 0 / .24); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+.quiet { background: var(--line); color: var(--ink); }
+.danger { background: #a83a1c; color: #fff; }
+.on-stone .quiet { background: var(--stone-2); color: var(--on-stone); }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+/* 世界 */
+.world { position: relative; background: var(--stone); color: var(--on-stone); border-radius: 3px; overflow: hidden; }
+.world canvas { display: block; width: 100%; height: 168px; image-rendering: pixelated; }
+.under > div:empty { display: none; } .under .info { display: grid; gap: 12px; }
+.world .under { padding: 6px 18px 20px; display: grid; gap: 12px; }
+.world h2 a, .world h1 { color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.world h2 a::after { content: ""; position: absolute; inset: 0; }
+.world .row button, .world .addr button { position: relative; }
+.title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
+.state { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; }
+.state i { width: 12px; height: 12px; background: var(--on-stone-dim); }
+.state[data-s=running] i { background: #8fd163; }
+.state[data-s=installing] i, .state[data-s=starting] i, .state[data-s=stopping] i { background: var(--lamp); }
+.state[data-s=error] i, .state[data-s=suspended] i { background: #ff7a52; }
+.addr { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--bedrock); border-radius: 3px; padding: 5px 5px 5px 14px; }
+.addr span { overflow-wrap: anywhere; user-select: all; }
+.meter { display: grid; grid-template-columns: 4em 1fr auto; gap: 12px; align-items: center; font-size: 15px; }
+.meter b { font-weight: 400; color: var(--on-stone-dim); }
+.meter .bar { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; max-width: 320px; }
+.meter .bar i { height: 14px; background: var(--bedrock); }
+.meter .bar i.on { background: #6fa9dc; box-shadow: inset 0 -3px rgb(0 0 0 / .2); }
+.meter.hot .bar i.on { background: #ff7a52; }
+.meter span { font-variant-numeric: tabular-nums; }
+.note { color: var(--on-stone-dim); }
+.why { background: #5a2616; padding: 12px 14px; border-radius: 3px; }
+.why pre { margin-top: 8px; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: #ffd9cc; max-height: 220px; overflow: auto; }
+.worlds { display: grid; gap: 20px; }
+@media (min-width: 760px) { .worlds { grid-template-columns: 1fr 1fr; } .worlds .world:only-child { grid-column: 1 / -1; } .hero canvas { height: 220px; } }
+
+/* 伺服器頁：往下就是基岩 */
+.tabs { display: flex; background: var(--bedrock); }
+.tabs button { background: none; box-shadow: none; color: var(--on-stone-dim); border-radius: 0; padding-inline: 20px; min-height: 50px; }
+.tabs button[aria-selected=true] { color: #fff; box-shadow: inset 0 -3px var(--lamp); }
+.deep { background: var(--bedrock); color: var(--on-stone); border-radius: 0 0 3px 3px; padding: 14px 18px 18px; }
+.hero { border-radius: 3px 3px 0 0; }
+.console { height: min(52vh, 460px); overflow: auto; overscroll-behavior: contain; font: 13px/1.6 ui-monospace, Menlo, Consolas, monospace; }
+.console div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.console .warn { color: var(--lamp); } .console .err { color: #ff9a7a; } .console .mine { color: #9cc9e6; }
+.say { display: flex; gap: 8px; margin-top: 12px; }
+.deep input:not([type=checkbox], [type=radio], [type=range]) { background: var(--stone); color: var(--on-stone); border-color: var(--stone-2); }
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; }
+.facts dt { color: var(--on-stone-dim); } .facts dd { overflow-wrap: anywhere; }
+.deep .bye { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--stone-2); display: grid; gap: 10px; justify-items: start; }
+@media (max-width: 599px) { .full { margin-inline: calc(-1 * max(16px, env(safe-area-inset-left))); } .full, .full > * { border-radius: 0; } }
+
+/* 表單 */
+form { display: grid; gap: 24px; }
+.field { display: grid; gap: 6px; }
+.field label, legend { font-weight: 600; padding: 0; }
+.hint { color: var(--dim); font-size: 15px; }
+input:not([type=checkbox], [type=radio], [type=range]), textarea { font: inherit; width: 100%; min-height: 46px; padding: 9px 12px;
+  color: var(--ink); background: var(--card); border: 2px solid var(--line); border-radius: 3px; }
+textarea { min-height: 104px; resize: vertical; }
+input[type=range] { width: 100%; height: 44px; accent-color: var(--lapis); }
+input[type=checkbox], input[type=radio] { width: 22px; height: 22px; accent-color: var(--lapis); flex: none; margin: 0; }
+fieldset { border: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
+.pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.pick label, .agree { display: flex; align-items: center; gap: 10px; min-height: 46px; }
+.pick label { padding: 6px 16px 6px 12px; background: var(--card); border: 2px solid var(--line); border-radius: 3px; }
+.pick label:has(:checked) { border-color: var(--lapis); }
+.slide { display: flex; justify-content: space-between; gap: 12px; } .slide output { font-variant-numeric: tabular-nums; }
+.alert { background: var(--card); border-left: 6px solid var(--ember); padding: 12px 16px; }
+.stack { display: grid; gap: 22px; } main > .stack { padding-top: 18px; } .narrow { max-width: 600px; }
+.bar-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+
+/* 首頁：三個步驟，一步比一步深 */
+.land { border-radius: 3px; overflow: hidden; }
+.land canvas { display: block; width: 100%; height: 230px; image-rendering: pixelated; }
+.land h1 { font-size: 36px; line-height: 1.25; } .land h1 span { display: inline-block; }
+.layers { list-style: none; padding: 0; }
+.layers li { padding: 20px 22px; display: grid; gap: 4px; }
+.pitch { background: #6e4b31; color: #fff; padding: 14px 22px 26px; display: grid; gap: 14px; justify-items: start; }
+.layers li:nth-child(1) { background: #5b3e28; color: #fff; } .layers li:nth-child(2) { background: var(--stone); color: var(--on-stone); } .layers li:nth-child(3) { background: var(--bedrock); color: var(--on-stone); }
+.pitch .btn { background: #fff; color: #4a2f1b; }
+
+/* 管理 */
+.applicant, .person { background: var(--card); border-radius: 3px; padding: 16px 18px; display: grid; gap: 14px; }
+.person { padding: 0 18px; } .person summary { min-height: 56px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 16px; cursor: pointer; list-style: none; padding: 8px 0; }
+.person summary::-webkit-details-marker { display: none; }
+.person summary b { overflow-wrap: anywhere; } .person details > div { display: grid; gap: 14px; padding-bottom: 18px; }
+.quota { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 12px; }
+.quote { white-space: pre-wrap; overflow-wrap: anywhere; }
+.host { background: var(--stone); color: var(--on-stone); padding: 16px 18px; border-radius: 3px; display: grid; gap: 10px; }
+.lines { display: grid; } .lines > * { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; padding: 10px 0; border-bottom: 1px solid var(--line); min-width: 0; overflow-wrap: anywhere; }
+.lines a { display: flex; align-items: center; min-height: 44px; }
+section { display: grid; gap: 12px; }
+
+dialog { border: 0; border-radius: 3px; padding: 22px; width: min(440px, calc(100vw - 32px)); margin: auto; background: var(--card); color: var(--ink); }
+dialog::backdrop { background: rgb(10 16 22 / .65); }
+#toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); translate: -50% 0; background: var(--bedrock); color: #fff; padding: 11px 18px; border-radius: 3px; max-width: calc(100vw - 32px); width: max-content; pointer-events: none; }
+#toast:empty { display: none; }

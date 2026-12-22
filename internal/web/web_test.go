@@ -226,6 +226,9 @@ func TestCreate(t *testing.T) {
 	if c, _ := s.call("amy", "POST", "/api/servers", strings.Replace(body("two"), "{", `{"owner":"bob","id":"ffffffffffff",`, 1)); c != 400 {
 		t.Error("不能自己指定擁有者或編號：", c)
 	}
+	if f := s.ok("amy", "GET", "/api/servers", "")["free_mb"]; f != 8192.0 {
+		t.Error("新增頁要知道主機還剩多少：", f)
+	}
 	if u := s.ok("amy", "GET", "/api/me", "")["used"].(map[string]any); u["servers"] != 1.0 || u["mem_mb"] != 4096.0 {
 		t.Error(u)
 	}
@@ -403,6 +406,12 @@ func TestHeaders(t *testing.T) {
 	h := w.Header()
 	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
 		t.Error(csp)
+	}
+	tag := h.Get("Etag")
+	r := s.req("", "GET", "/", "")
+	r.Header.Set("If-None-Match", tag)
+	if c, _ := s.send(r); tag == "" || c != 304 {
+		t.Error("沒改版就不要重新下載：", tag, c)
 	}
 	if h.Get("X-Content-Type-Options") != "nosniff" {
 		t.Error(h)

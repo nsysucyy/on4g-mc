@@ -1,0 +1,172 @@
+// 畫面測試：node tests/ui.js 手機|電腦 [截圖資料夾]。會自己開 demo 站，兩種尺寸可以同時跑。
+const { chromium, devices } = require('playwright');
+const { spawn, execSync } = require('child_process');
+const fs = require('fs');
+const root = __dirname + '/..', only = process.argv[2], shots = process.argv[3];
+if (!['手機', '電腦'].includes(only)) { console.log('用法：node tests/ui.js 手機|電腦 [截圖資料夾]'); process.exit(2); }
+const addr = '127.0.0.1:' + (only === '手機' ? 18013 : 18014), base = 'http://' + addr;
+let failed = 0;
+const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if (!ok) failed++; };
+
+(async () => {
+  const bin = `${root}/bin/demo-${addr.slice(-5)}`;
+  execSync(`go build -o ${bin} ./tests/demo`, { cwd: root });
+  const demo = spawn(bin, [addr], { stdio: 'inherit' });
+  process.on('exit', () => demo.kill());
+  for (let i = 0; i < 50; i++) { try { await fetch(base + '/healthz'); break; } catch { await new Promise(r => setTimeout(r, 100)); } }
+  if (shots) fs.mkdirSync(shots, { recursive: true });
+  const browser = await chromium.launch();
+  const colorScheme = process.env.DARK ? 'dark' : 'light';
+
+  for (const [size, opt] of [['手機', devices['iPhone 13']], ['電腦', { viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 }]]) {
+    if (size !== only) continue;
+    const errors = [], u = size === '手機' ? 'amy' : 'bob', name = 'create-' + u;
+    const open = async who => {
+      const c = await browser.newContext({ ...opt, colorScheme, permissions: ['clipboard-read', 'clipboard-write'] });
+      if (who) await c.addCookies([{ name: 'on4g_sso', value: who, url: base }]);
+      const p = await c.newPage();
+      p.setDefaultTimeout(8000);
+      p.on('console', m => m.type() === 'error' && errors.push(m.text()));
+      p.on('pageerror', e => errors.push(String(e)));
+      await p.goto(base + '/');
+      return p;
+    };
+    const look = async (p, title) => {
+      await p.evaluate(() => document.fonts.ready);
+      const r = await p.evaluate(() => ({
+        wide: document.documentElement.scrollWidth - innerWidth,
+        small: [...document.querySelectorAll('button,a.btn,input:not([type=checkbox]):not([type=radio]),select,summary')]
+          .filter(e => e.offsetParent && e.getBoundingClientRect().height < 43.5).map(e => (e.textContent || e.id || e.type).trim().slice(0, 20)),
+        // 用像素字的地方，每個字都要在縮小過的字型裡
+        missing: [...document.querySelectorAll('h1,h2,h3,.px,.btn')].filter(e => e.offsetParent)
+          .flatMap(e => [...e.textContent]).filter(c => c.trim() && !(window.PIXEL || '').includes(c)),
+      }));
+      check(r.wide <= 0, `${size}｜${title}：沒有橫向捲動（${r.wide}）`);
+      check(!r.small.length, `${size}｜${title}：按得到（至少 44px）${r.small}`);
+      check(!r.missing.length, `${size}｜${title}：像素字不缺字 ${[...new Set(r.missing)].join('')}`);
+      if (shots) await p.screenshot({ path: `${shots}/${size}-${title}.png`, fullPage: true });
+    };
+
+    const guest = await open();
+    await guest.getByRole('link', { name: '登入' }).first().waitFor();
+    check((await guest.getByRole('link', { name: '登入' }).first().getAttribute('href')).startsWith('https://sso.on4g.org/?redirect='), size + '｜登入連到 SSO');
+    await look(guest, '1 首頁');
+
+    const p = await open(u);
+    await p.getByLabel('想玩什麼').fill('Create 模組包，蓋工廠');
+    await p.getByLabel('大概幾個人').fill('4');
+    await look(p, '2 申請');
+    await p.getByRole('button', { name: '送出申請' }).click();
+    await p.getByText('等管理員審核').waitFor();
+
+    const boss = await open('boss');
+    await boss.goto(base + '/#/admin');
+    const app = boss.locator('.applicant', { hasText: u });
+    await app.getByText('Create 模組包，蓋工廠').waitFor();
+    await look(boss, '3 審核');
+    await app.getByLabel('退回的原因').fill('先說明一下人數');
+    await app.getByRole('button', { name: '退回' }).click();
+    await p.reload();
+    await p.getByText('先說明一下人數').waitFor();
+    check(true, size + '｜退回看得到原因');
+    await p.getByLabel('想玩什麼').fill('Create，四個人');
+    await p.getByLabel('大概幾個人').fill('4');
+    await p.getByRole('button', { name: '送出申請' }).click();
+    await p.getByText('等管理員審核').waitFor();
+    await boss.reload();
+    await app.getByLabel('伺服器（台）').fill('2');
+    await app.getByLabel('記憶體（GB）').fill('8');
+    await app.getByRole('button', { name: '核准' }).click();
+    await app.waitFor({ state: 'detached' });
+
+    await p.reload();
+    await p.getByRole('link', { name: '開一台' }).first().click();
+    await p.getByLabel('名字').fill('A');
+    await p.getByText('一起玩的人').waitFor();
+    check(await p.locator('#mem').getAttribute('max') === '8192', size + '｜滑桿最多到剩餘額度');
+    await p.getByLabel('模組包網址').fill('https://modrinth.com/modpack/fabulously-optimized');
+    await p.getByLabel('遊戲版本').fill('1.20.1');
+    await p.getByLabel('一起玩的人').fill('Amy_1, Bob');
+    await p.locator('#mem').fill('4096');
+    await p.getByRole('button', { name: '開伺服器' }).click();
+    check(/EULA/.test(await p.getByRole('alert').innerText()), size + '｜沒勾 EULA 會提醒');
+    await p.getByLabel(/EULA/).check();
+    await p.getByRole('button', { name: '開伺服器' }).click();
+    await p.getByRole('alert').getByText('名字要').waitFor();
+    await p.getByLabel('名字').fill(name);
+    await p.getByText(name + '.mc.on4g.org').waitFor();
+    await look(p, '4 新增');
+    await p.getByRole('button', { name: '開伺服器' }).click();
+    await p.getByText('安裝中').first().waitFor();
+    await look(p, '5 安裝中');
+    await p.getByText('運作中').first().waitFor({ timeout: 12000 });
+    await p.getByRole('button', { name: '複製' }).click();
+    check(await p.evaluate(() => navigator.clipboard.readText()) === name + '.mc.on4g.org', size + '｜複製到的是網址');
+    await p.getByLabel('指令').fill('list');
+    await p.getByRole('button', { name: '送出' }).click();
+    await p.locator('.console').getByText('執行 list').waitFor();
+    const text = await p.locator('.console').innerText();
+    check(text.includes('<img src=x onerror=') && await p.locator('.console img').count() === 0 && await p.title() !== 'XSS', size + '｜紀錄裡的 HTML 只當文字');
+    check(!text.includes('\x1b'), size + '｜顏色碼有清掉');
+    await look(p, '6 運作中');
+    await p.getByRole('button', { name: '重開' }).focus();
+    const cpu = () => p.locator('.meter').nth(1).innerText(), before = await cpu();
+    await p.waitForTimeout(6000);
+    check(await cpu() !== before, size + '｜用量會自己更新');
+    check(await p.evaluate(() => document.activeElement.textContent) === '重開', size + '｜更新時不搶走焦點');
+    check(await p.getByRole('button', { name: '送出' }).evaluate(e => e.getBoundingClientRect().height) < 50, size + '｜按鈕的字不折行');
+    await p.getByRole('tab', { name: '設定' }).click();
+    await p.getByText('Amy_1').waitFor();
+    await look(p, '7 設定');
+    await p.goto(base + '/#/');
+    await p.locator('.world', { hasText: name }).waitFor();
+    await p.getByText('1 / 2 台').waitFor();
+    await look(p, '8 清單');
+
+    await boss.goto(base + '/#/admin'); await boss.reload();
+    const row = boss.locator('.person', { hasText: u });
+    await row.locator('summary').click();
+    await row.getByLabel('停權的原因').fill('測試停權');
+    await look(boss, '9 總覽');
+    await row.getByRole('button', { name: '停權' }).click();
+    await boss.getByText('停權中').first().waitFor();
+    await p.reload();
+    await p.getByText('測試停權').waitFor();
+    check(await p.getByRole('link', { name: '開一台' }).count() === 0, size + '｜停權後不能開新的');
+    const row2 = boss.locator('.person', { hasText: u });
+    if (!await row2.locator('details').evaluate(e => e.open)) await row2.locator('summary').click();
+    await row2.getByRole('button', { name: '恢復' }).click();
+    await boss.getByText('停權中').first().waitFor({ state: 'detached' });
+
+    await p.reload();
+    await p.locator('.world', { hasText: name }).getByRole('link').first().click();
+    await p.getByRole('button', { name: '開機', exact: true }).click();
+    await p.getByText('運作中').first().waitFor({ timeout: 12000 });
+    await p.getByRole('button', { name: '關機', exact: true }).click();
+    await p.getByText('已關機').first().waitFor();
+    await look(p, '10 已關機');
+    await p.getByRole('tab', { name: '設定' }).click();
+    await p.getByRole('button', { name: '刪除這台' }).click();
+    const del = p.getByRole('dialog');
+    check(await del.getByRole('button', { name: '刪除' }).isDisabled(), size + '｜名字沒打對不能刪');
+    await del.getByRole('textbox').fill(name);
+    await del.getByRole('button', { name: '刪除' }).click();
+    await p.getByText('還沒有伺服器').waitFor();
+    check(true, size + '｜刪除後回到清單');
+
+    // 失敗的樣子
+    await p.goto(base + '/#/new');
+    await p.getByLabel('自己配').check();
+    await p.getByLabel('名字').fill('bad-' + u);
+    await p.getByLabel('遊戲版本').fill('1.20.99');
+    await p.getByLabel('一起玩的人').fill('Amy_1');
+    await p.getByLabel(/EULA/).check();
+    await p.getByRole('button', { name: '開伺服器' }).click();
+    await p.getByText('沒有這個遊戲版本').waitFor({ timeout: 12000 });
+    await look(p, '11 出錯');
+    check(!errors.filter(e => !/status of 4\d\d/.test(e)).length, size + '｜沒有 console 錯誤 ' + errors.filter(e => !/status of 4\d\d/.test(e)));
+  }
+  await browser.close();
+  console.log(failed ? `${failed} 項沒過` : '全部通過');
+  process.exit(failed ? 1 : 0);
+})().catch(e => { console.log('FAIL  ' + e.message.split('\n').slice(0, 6).join('\n')); process.exit(1); });

@@ -1,0 +1,175 @@
+// demo：不用 Docker 的試玩站，給畫面測試和截圖用。
+// 登入：on4g_sso cookie 的值就是帳號，boss 是管理員。伺服器 3 秒「裝好」。
+package main
+
+import (
+	"context"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"on4g-mc/internal/agentclient"
+	"on4g-mc/internal/spec"
+	"on4g-mc/internal/sso"
+	"on4g-mc/internal/store"
+	"on4g-mc/internal/web"
+)
+
+type box struct {
+	sv      spec.Server
+	started time.Time
+	state   string
+	lines   []string
+}
+
+type fake struct {
+	mu sync.Mutex
+	m  map[string]*box
+}
+
+const pool = 12288
+
+func (f *fake) with(id string, g func(*box) error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b := f.m[id]
+	if b == nil {
+		return agentclient.ErrNotFound
+	}
+	return g(b)
+}
+
+func (f *fake) Create(_ context.Context, sv spec.Server) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.m[sv.ID] = &box{sv: sv, state: "stopped"}
+	return nil
+}
+
+func (f *fake) used() (n int) {
+	for _, b := range f.m {
+		if b.state != "stopped" {
+			n += b.sv.MemMB
+		}
+	}
+	return
+}
+
+func (f *fake) Start(_ context.Context, id string) error {
+	return f.with(id, func(b *box) error {
+		if b.state != "stopped" {
+			return nil
+		}
+		if f.used()+b.sv.MemMB > pool {
+			return agentclient.ErrFull
+		}
+		b.started, b.state = time.Now(), "installing"
+		b.lines = append(b.lines, "[init] Resolving type given "+strings.ToUpper(string(b.sv.Kind)),
+			"\x1b[32m[19:52:01] [main/INFO]: Loading Minecraft "+b.sv.Version+"\x1b[0m",
+			`<img src=x onerror="document.title='XSS'"> 這行要原樣顯示`)
+		return nil
+	})
+}
+func (f *fake) Stop(_ context.Context, id string) error {
+	return f.with(id, func(b *box) error { b.state = "stopped"; return nil })
+}
+func (f *fake) Restart(ctx context.Context, id string) error {
+	f.Stop(ctx, id)
+	return f.Start(ctx, id)
+}
+func (f *fake) Delete(_ context.Context, id string) error {
+	return f.with(id, func(*box) error { delete(f.m, id); return nil })
+}
+
+func (f *fake) List(context.Context) (map[string]spec.Status, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]spec.Status{}
+	for id, b := range f.m {
+		if b.state == "installing" && time.Since(b.started) > 3*time.Second {
+			b.state = "running"
+			b.lines = append(b.lines, `[19:52:31] [Server thread/INFO]: Done (24.117s)! For help, type "help"`)
+			if strings.HasPrefix(b.sv.Name, "bad") {
+				b.state = "error"
+			}
+		}
+		st := spec.Status{ID: id, State: b.state, LastLines: []string{}}
+		switch b.state {
+		case "running":
+			st.MemUsedMB, st.CPUPercent, st.StartedAt = b.sv.MemMB*68/100, 38+float64(time.Now().Unix()%7), b.started.Unix()
+		case "installing":
+			st.MemUsedMB, st.CPUPercent, st.StartedAt = 420, 96, b.started.Unix()
+		case "error":
+			st.Reason = "沒有這個遊戲版本可以裝，換一個版本試試"
+			st.LastLines = []string{"[init] Resolving type given FORGE", "ERROR : Minecraft version 1.20.99 not available from Forge", "[init] [ERROR] Failed to install Forge"}
+		}
+		out[id] = st
+	}
+	return out, nil
+}
+
+func (f *fake) Host(context.Context) (spec.Host, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return spec.Host{PoolMB: pool, UsedMB: f.used(), DiskFreeGB: 212}, nil
+}
+
+func (f *fake) Logs(ctx context.Context, id string, _ int) (io.ReadCloser, error) {
+	if err := f.with(id, func(*box) error { return nil }); err != nil {
+		return nil, err
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		for sent := 0; ctx.Err() == nil; time.Sleep(200 * time.Millisecond) {
+			var next []string
+			stopped := true
+			f.with(id, func(b *box) error { next, stopped = b.lines[sent:], b.state == "stopped"; return nil })
+			for _, l := range next {
+				if _, err := io.WriteString(pw, l+"\n"); err != nil {
+					return
+				}
+			}
+			sent += len(next)
+			if stopped {
+				return
+			}
+		}
+	}()
+	return pr, nil
+}
+
+func (f *fake) Command(_ context.Context, id, line string) (string, error) {
+	return "There are 0 of a max of 20 players online:", f.with(id, func(b *box) error {
+		b.lines = append(b.lines, "[19:53:02] [Server thread/INFO]: 執行 "+line)
+		return nil
+	})
+}
+
+type cookie struct{}
+
+func (cookie) Lookup(_ context.Context, tok string) sso.Who {
+	return sso.Who{Username: tok, Name: tok, Email: tok + "@on4g.org", Admin: tok == "boss"}
+}
+
+func main() {
+	dir, err := os.MkdirTemp("", "mcdemo")
+	if err != nil {
+		log.Fatal(err)
+	}
+	db, err := store.Open(filepath.Join(dir, "x.sqlite"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	addr := "127.0.0.1:18013"
+	if len(os.Args) > 1 {
+		addr = os.Args[1]
+	}
+	log.Fatal(http.ListenAndServe(addr, web.New(web.Config{Origin: "http://" + addr, Allow: []string{"127.0.0.1"},
+		Outbox: dir, Recheck: 2 * time.Second}, db, &fake{m: map[string]*box{}}, cookie{})))
+}

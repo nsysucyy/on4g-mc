@@ -47,7 +47,7 @@ func (s *Web) decide(w http.ResponseWriter, r *http.Request, m me) {
 	detail := in.Reason
 	if action == "approve" || action == "quota" {
 		q := in.Quota
-		detail = fmt.Sprintf("%d 台、%d MB、%d GB、%g 核", q.Servers, q.MemMB, q.DiskGB, q.CPU)
+		detail = fmt.Sprintf("%d 台、記憶體 %.4g GB、硬碟 %d GB、%g 核", q.Servers, float64(q.MemMB)/1024, q.DiskGB, q.CPU)
 	}
 	s.audit(m.Username, action, user, detail)
 	if action == "suspend" {

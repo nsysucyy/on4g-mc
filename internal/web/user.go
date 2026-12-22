@@ -108,7 +108,11 @@ func (s *Web) list(w http.ResponseWriter, r *http.Request, m me) {
 		return
 	}
 	v, notice := s.views(r.Context(), l)
-	s.json(w, 200, map[string]any{"servers": v, "notice": notice})
+	free := 0
+	if h, err := s.api.Host(r.Context()); err == nil {
+		free = max(h.PoolMB-h.UsedMB, 0)
+	}
+	s.json(w, 200, map[string]any{"servers": v, "notice": notice, "free_mb": free})
 }
 
 func (s *Web) show(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
