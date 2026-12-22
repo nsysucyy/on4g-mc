@@ -1,0 +1,227 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"on4g-mc/internal/spec"
+)
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "mc.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func approved(t *testing.T, s *Store, u string, q Quota) {
+	t.Helper()
+	_, err := s.Touch(u, u, u+"@example.org")
+	must(t, err)
+	must(t, s.Apply(u, "想玩", "", 3))
+	must(t, s.Decide("boss", u, "approve", "", q))
+}
+
+func server(i int, owner, name string, mem int) spec.Server {
+	return spec.Server{ID: fmt.Sprintf("%012x", i), Name: name, Owner: owner, Kind: "forge", Version: "1.20.1",
+		MemMB: mem, DiskGB: 5, CPU: 0.5, Players: []string{"Amy_1", "Bob"}}
+}
+
+var wide = Quota{Servers: 2, MemMB: 6144, DiskGB: 15, CPU: 2}
+
+func TestApplyFlow(t *testing.T) {
+	s := open(t)
+	u, err := s.Touch("amy", "Amy", "amy@example.org")
+	must(t, err)
+	if u.Status != "none" {
+		t.Fatalf("新使用者應該是 none：%+v", u)
+	}
+	must(t, s.Apply("amy", "Create", "6 GB", 4))
+	if err := s.Apply("amy", "x", "", 1); !errors.Is(err, ErrState) {
+		t.Errorf("待審時再申請：%v", err)
+	}
+	if err := s.Decide("boss", "amy", "deny", " ", Quota{}); err == nil {
+		t.Error("退回沒寫原因應該不行")
+	}
+	must(t, s.Decide("boss", "amy", "deny", "人太多", Quota{}))
+	u, _ = s.Touch("amy", "Amy 新名字", "amy@example.org")
+	if u.Status != "denied" || u.Reason != "人太多" || u.Name != "Amy 新名字" {
+		t.Errorf("%+v", u)
+	}
+	must(t, s.Apply("amy", "Create", "", 2))
+	must(t, s.Decide("boss", "amy", "approve", "", wide))
+	u, _ = s.User("amy")
+	if u.Status != "approved" || u.Quota != wide || u.Reason != "" || u.DecidedBy != "boss" || u.People != 2 || u.DecidedAt == 0 {
+		t.Errorf("%+v", u)
+	}
+	must(t, s.Decide("boss", "amy", "suspend", "違規", Quota{}))
+	if u, _ = s.User("amy"); u.Status != "suspended" || u.Quota != wide {
+		t.Errorf("停權要保留額度：%+v", u)
+	}
+	if err := s.Apply("amy", "x", "", 1); !errors.Is(err, ErrState) {
+		t.Errorf("停權不能重新申請繞過：%v", err)
+	}
+	must(t, s.Decide("boss", "amy", "resume", "", Quota{}))
+	if u, _ = s.User("amy"); u.Status != "approved" || u.Quota != wide {
+		t.Errorf("%+v", u)
+	}
+	if err := s.Decide("boss", "nobody", "approve", "", wide); !errors.Is(err, ErrNotFound) {
+		t.Errorf("不存在的人：%v", err)
+	}
+	if err := s.Decide("boss", "amy", "approve", "", wide); !errors.Is(err, ErrState) {
+		t.Errorf("已核准不能再核准：%v", err)
+	}
+}
+
+func TestUsersFilter(t *testing.T) {
+	s := open(t)
+	approved(t, s, "amy", wide)
+	s.Touch("bob", "", "")
+	must(t, s.Apply("bob", "x", "", 1))
+	p, err := s.Users("pending")
+	must(t, err)
+	all, _ := s.Users("")
+	if len(p) != 1 || p[0].Username != "bob" || len(all) != 2 {
+		t.Errorf("%v %v", p, all)
+	}
+}
+
+func TestCreateNeedsApproval(t *testing.T) {
+	s := open(t)
+	check := func(when string) {
+		t.Helper()
+		if err := s.CreateServer(server(1, "amy", "amy", 2048)); !errors.Is(err, ErrNotApproved) {
+			t.Errorf("%s：%v", when, err)
+		}
+	}
+	check("不存在")
+	s.Touch("amy", "", "")
+	check("none")
+	must(t, s.Apply("amy", "x", "", 1))
+	check("pending")
+	must(t, s.Decide("b", "amy", "deny", "no", Quota{}))
+	check("denied")
+	must(t, s.Apply("amy", "x", "", 1))
+	must(t, s.Decide("b", "amy", "approve", "", wide))
+	must(t, s.Decide("b", "amy", "suspend", "x", Quota{}))
+	check("suspended")
+}
+
+func TestQuota(t *testing.T) {
+	s := open(t)
+	approved(t, s, "amy", wide)
+	must(t, s.CreateServer(server(1, "amy", "one", 4096)))
+	if err := s.CreateServer(server(2, "amy", "two", 2049)); !errors.Is(err, ErrQuota) {
+		t.Errorf("超過記憶體：%v", err)
+	}
+	big := server(2, "amy", "two", 2048)
+	big.DiskGB = 11
+	if err := s.CreateServer(big); !errors.Is(err, ErrQuota) {
+		t.Errorf("超過硬碟：%v", err)
+	}
+	big = server(2, "amy", "two", 2048)
+	big.CPU = 1.6
+	if err := s.CreateServer(big); !errors.Is(err, ErrQuota) {
+		t.Errorf("超過 CPU：%v", err)
+	}
+	must(t, s.CreateServer(server(2, "amy", "two", 2048)))
+	if err := s.CreateServer(server(3, "amy", "three", 1)); !errors.Is(err, ErrQuota) {
+		t.Errorf("超過台數：%v", err)
+	}
+	used, _ := s.Used("amy")
+	if used != (Quota{Servers: 2, MemMB: 6144, DiskGB: 10, CPU: 1}) {
+		t.Errorf("%+v", used)
+	}
+}
+
+func TestConcurrentCreate(t *testing.T) {
+	s := open(t)
+	approved(t, s, "amy", Quota{Servers: 1, MemMB: 60000, DiskGB: 500, CPU: 50})
+	var wg sync.WaitGroup
+	errs := make([]error, 20)
+	for i := range errs {
+		wg.Go(func() { errs[i] = s.CreateServer(server(i+1, "amy", fmt.Sprintf("srv-%d", i), 2048)) })
+	}
+	wg.Wait()
+	ok := 0
+	for _, e := range errs {
+		if e == nil {
+			ok++
+		} else if !errors.Is(e, ErrQuota) {
+			t.Error(e)
+		}
+	}
+	if ok != 1 {
+		t.Errorf("成功 %d 台，應該剛好 1 台", ok)
+	}
+}
+
+func TestNameReuse(t *testing.T) {
+	s := open(t)
+	approved(t, s, "amy", wide)
+	approved(t, s, "bob", wide)
+	must(t, s.CreateServer(server(1, "amy", "same", 2048)))
+	if err := s.CreateServer(server(2, "bob", "same", 2048)); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("%v", err)
+	}
+	must(t, s.DeleteServer(server(1, "", "", 0).ID))
+	if _, err := s.Server(server(1, "", "", 0).ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("刪掉的不該查得到：%v", err)
+	}
+	must(t, s.CreateServer(server(2, "bob", "same", 2048)))
+}
+
+func TestLowerQuotaKeepsServers(t *testing.T) {
+	s := open(t)
+	approved(t, s, "amy", wide)
+	want := server(1, "amy", "one", 4096)
+	must(t, s.CreateServer(want))
+	must(t, s.Decide("b", "amy", "quota", "", Quota{Servers: 2, MemMB: 2048, DiskGB: 15, CPU: 2}))
+	list, err := s.Servers("amy")
+	must(t, err)
+	if len(list) != 1 || fmt.Sprint(list[0]) != fmt.Sprint(want) {
+		t.Errorf("%+v", list)
+	}
+	if err := s.CreateServer(server(2, "amy", "two", 2048)); !errors.Is(err, ErrQuota) {
+		t.Errorf("%v", err)
+	}
+	if all, _ := s.Servers(""); len(all) != 1 {
+		t.Errorf("%v", all)
+	}
+	if none, _ := s.Servers("bob"); len(none) != 0 {
+		t.Errorf("%v", none)
+	}
+}
+
+func TestBadQuota(t *testing.T) {
+	s := open(t)
+	s.Touch("amy", "", "")
+	must(t, s.Apply("amy", "x", "", 1))
+	if err := s.Decide("b", "amy", "approve", "", Quota{Servers: -1, MemMB: 1, DiskGB: 1, CPU: 1}); err == nil {
+		t.Error("負的額度應該不行")
+	}
+}
+
+func TestAuditNewestFirst(t *testing.T) {
+	s := open(t)
+	must(t, s.Audit("amy", "start", "one", ""))
+	must(t, s.Audit("boss", "approve", "amy", "1 台"))
+	l, err := s.AuditList(1)
+	must(t, err)
+	if len(l) != 1 || l[0].Actor != "boss" || l[0].Detail != "1 台" || l[0].At == 0 {
+		t.Errorf("%+v", l)
+	}
+}
