@@ -1,0 +1,369 @@
+// Package dock 是只做這個平台需要的事的 Docker 客戶端，直接走 unix socket。
+package dock
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"on4g-mc/internal/spec"
+)
+
+const (
+	UID     = 9500 // 容器裡跑遊戲的身分；主機上沒有人用這個號碼
+	Network = "mcnet"
+	Bridge  = "br-mc"
+	Subnet  = "10.231.0.0/24"
+	Gateway = "10.231.0.1"
+	image   = "itzg/minecraft-server:2026.12.1-"
+	label   = "on4g-mc.id"
+	base    = "http://docker/v1.44"
+)
+
+type Info struct {
+	Exists, Running, OOM  bool
+	Health                string
+	ExitCode, Restarts    int
+	StartedAt, FinishedAt int64
+}
+
+type Client struct{ http *http.Client }
+
+func New(sock string) *Client {
+	return &Client{&http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", sock)
+		},
+	}}}
+}
+
+type apiError struct {
+	Code int
+	Msg  string
+}
+
+func (e *apiError) Error() string { return fmt.Sprintf("docker %d: %s", e.Code, e.Msg) }
+
+func is(err error, code int) bool {
+	var e *apiError
+	return errors.As(err, &e) && e.Code == code
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, r)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		var m struct{ Message string }
+		if json.Unmarshal(raw, &m) != nil || m.Message == "" {
+			m.Message = string(raw)
+		}
+		return nil, &apiError{resp.StatusCode, m.Message}
+	}
+	return resp, nil
+}
+
+func (c *Client) call(ctx context.Context, method, path string, body, out any) error {
+	resp, err := c.do(ctx, method, path, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	_, err = io.Copy(io.Discard, resp.Body)
+	return err
+}
+
+func name(id string) string { return "mc-" + id }
+
+func (c *Client) EnsureNetwork(ctx context.Context) error {
+	err := c.call(ctx, "GET", "/networks/"+Network, nil, nil)
+	if !is(err, 404) {
+		return err
+	}
+	return c.call(ctx, "POST", "/networks/create", map[string]any{
+		"Name": Network, "Driver": "bridge", "EnableIPv6": false,
+		"IPAM": map[string]any{"Config": []any{map[string]any{"Subnet": Subnet, "Gateway": Gateway}}},
+		"Options": map[string]string{
+			"com.docker.network.bridge.name":       Bridge,
+			"com.docker.network.bridge.enable_icc": "false",
+		},
+	}, nil)
+}
+
+// ContainerJSON 是送給 Docker 的完整設定。限制和隔離都在這裡，改之前先看設計文件「隔離」。
+func ContainerJSON(sv spec.Server, ip, dataDir string) map[string]any {
+	java, _ := spec.JavaTag(sv.Version)
+	mem := int64(sv.MemMB) << 20
+	return map[string]any{
+		"Image":       image + java,
+		"User":        fmt.Sprintf("%d:%d", UID, UID),
+		"Env":         sv.Env(),
+		"Labels":      map[string]string{label: sv.ID},
+		"StopTimeout": 90,
+		"HostConfig": map[string]any{
+			"Binds":         []string{dataDir + ":/data"},
+			"NetworkMode":   Network,
+			"Dns":           []string{"1.1.1.1", "8.8.8.8"}, // 內網 DNS 會被防火牆擋
+			"Memory":        mem,
+			"MemorySwap":    mem,
+			"NanoCpus":      int64(sv.CPU * 1e9),
+			"CpuShares":     256,
+			"PidsLimit":     2048,
+			"CapDrop":       []string{"ALL"},
+			"SecurityOpt":   []string{"no-new-privileges"},
+			"RestartPolicy": map[string]any{"Name": "on-failure", "MaximumRetryCount": 2},
+			"LogConfig":     map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": "10m", "max-file": "3"}},
+		},
+		"NetworkingConfig": map[string]any{"EndpointsConfig": map[string]any{
+			Network: map[string]any{"IPAMConfig": map[string]string{"IPv4Address": ip}},
+		}},
+	}
+}
+
+func (c *Client) Create(ctx context.Context, sv spec.Server, ip, dataDir string) error {
+	body := ContainerJSON(sv, ip, dataDir)
+	path := "/containers/create?name=" + name(sv.ID)
+	err := c.call(ctx, "POST", path, body, nil)
+	if !is(err, 404) {
+		return err
+	}
+	if err := c.Pull(ctx, body["Image"].(string)); err != nil {
+		return err
+	}
+	return c.call(ctx, "POST", path, body, nil)
+}
+
+// Pull 下載映像檔。Docker 就算失敗也回 200，錯誤寫在內容裡。
+func (c *Client) Pull(ctx context.Context, ref string) error {
+	resp, err := c.do(ctx, "POST", "/images/create?fromImage="+url.QueryEscape(ref), nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	for dec := json.NewDecoder(resp.Body); ; {
+		var m struct{ Error string }
+		if err := dec.Decode(&m); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if m.Error != "" {
+			return errors.New("下載映像檔失敗：" + m.Error)
+		}
+	}
+}
+
+func (c *Client) Start(ctx context.Context, id string) error {
+	return c.call(ctx, "POST", "/containers/"+name(id)+"/start", nil, nil)
+}
+
+// Stop 讓遊戲存檔後關機，最多等 90 秒。
+func (c *Client) Stop(ctx context.Context, id string) error {
+	return c.call(ctx, "POST", "/containers/"+name(id)+"/stop?t=90", nil, nil)
+}
+
+func (c *Client) Remove(ctx context.Context, id string) error {
+	err := c.call(ctx, "DELETE", "/containers/"+name(id)+"?force=true&v=true", nil, nil)
+	if is(err, 404) {
+		return nil
+	}
+	return err
+}
+
+func (c *Client) Inspect(ctx context.Context, id string) (Info, error) {
+	var r struct {
+		RestartCount int
+		State        struct {
+			Running, OOMKilled    bool
+			ExitCode              int
+			StartedAt, FinishedAt time.Time
+			Health                *struct{ Status string }
+		}
+	}
+	err := c.call(ctx, "GET", "/containers/"+name(id)+"/json", nil, &r)
+	if is(err, 404) {
+		return Info{}, nil
+	}
+	if err != nil {
+		return Info{}, err
+	}
+	i := Info{Exists: true, Running: r.State.Running, OOM: r.State.OOMKilled, ExitCode: r.State.ExitCode,
+		Restarts: r.RestartCount, StartedAt: unix(r.State.StartedAt), FinishedAt: unix(r.State.FinishedAt)}
+	if r.State.Health != nil {
+		i.Health = r.State.Health.Status
+	}
+	return i, nil
+}
+
+func unix(t time.Time) int64 { return max(t.Unix(), 0) } // 沒開過時 Docker 給西元 1 年
+
+func (c *Client) IDs(ctx context.Context) ([]string, error) {
+	var l []struct{ Labels map[string]string }
+	q := url.Values{"all": {"true"}, "filters": {`{"label":["` + label + `"]}`}}
+	if err := c.call(ctx, "GET", "/containers/json?"+q.Encode(), nil, &l); err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for _, x := range l {
+		ids = append(ids, x.Labels[label])
+	}
+	return ids, nil
+}
+
+func (c *Client) Logs(ctx context.Context, id string, tail int, follow bool) (io.ReadCloser, error) {
+	resp, err := c.do(ctx, "GET", fmt.Sprintf("/containers/%s/logs?stdout=true&stderr=true&tail=%d&follow=%s",
+		name(id), tail, strconv.FormatBool(follow)), nil)
+	if err != nil {
+		return nil, err
+	}
+	return &demux{r: resp.Body, c: resp.Body}, nil
+}
+
+// demux 拆掉 Docker 在每段輸出前加的 8 個位元組標頭。
+type demux struct {
+	r    io.Reader
+	c    io.Closer
+	left uint32
+}
+
+func (d *demux) Read(p []byte) (int, error) {
+	for d.left == 0 {
+		var h [8]byte
+		if _, err := io.ReadFull(d.r, h[:]); err != nil {
+			return 0, err
+		}
+		d.left = binary.BigEndian.Uint32(h[4:])
+	}
+	if uint32(len(p)) > d.left {
+		p = p[:d.left]
+	}
+	n, err := d.r.Read(p)
+	d.left -= uint32(n)
+	return n, err
+}
+
+func (d *demux) Close() error { return d.c.Close() }
+
+// commandArgs 把整行當成一個參數交給 rcon-cli，不經過 shell。
+func commandArgs(line string) ([]string, error) {
+	line = strings.TrimPrefix(strings.TrimSpace(line), "/")
+	if line == "" {
+		return nil, errors.New("請輸入指令")
+	}
+	if utf8.RuneCountInString(line) > 1000 {
+		return nil, errors.New("指令太長了")
+	}
+	if strings.ContainsFunc(line, unicode.IsControl) {
+		return nil, errors.New("指令只能有一行")
+	}
+	return []string{"rcon-cli", "--", line}, nil
+}
+
+func (c *Client) Command(ctx context.Context, id, line string) (string, error) {
+	args, err := commandArgs(line)
+	if err != nil {
+		return "", err
+	}
+	return c.exec(ctx, id, args)
+}
+
+func (c *Client) exec(ctx context.Context, id string, args []string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var e struct{ Id string }
+	if err := c.call(ctx, "POST", "/containers/"+name(id)+"/exec",
+		map[string]any{"Cmd": args, "AttachStdout": true, "AttachStderr": true}, &e); err != nil {
+		return "", err
+	}
+	resp, err := c.do(ctx, "POST", "/exec/"+e.Id+"/start", map[string]any{"Detach": false, "Tty": false})
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(io.LimitReader(&demux{r: resp.Body}, 64<<10))
+	if err != nil {
+		return "", err
+	}
+	var st struct{ ExitCode int }
+	if err := c.call(ctx, "GET", "/exec/"+e.Id+"/json", nil, &st); err != nil {
+		return "", err
+	}
+	if st.ExitCode != 0 {
+		return "", errors.New("伺服器還沒準備好收指令")
+	}
+	return string(out), nil
+}
+
+type stats struct {
+	Memory struct {
+		Usage uint64
+		Stats map[string]uint64
+	} `json:"memory_stats"`
+	CPU cpuStats `json:"cpu_stats"`
+	Pre cpuStats `json:"precpu_stats"`
+}
+
+type cpuStats struct {
+	Usage struct {
+		Total uint64 `json:"total_usage"`
+	} `json:"cpu_usage"`
+	System uint64 `json:"system_cpu_usage"`
+	Online int    `json:"online_cpus"`
+}
+
+func (s stats) usage() (memMB int, cpu float64) {
+	cache := s.Memory.Stats["inactive_file"] // cgroup v2；v1 叫 total_inactive_file
+	if v, ok := s.Memory.Stats["total_inactive_file"]; ok {
+		cache = v
+	}
+	if s.Memory.Usage > cache {
+		memMB = int((s.Memory.Usage - cache) >> 20)
+	}
+	used, all := float64(s.CPU.Usage.Total)-float64(s.Pre.Usage.Total), float64(s.CPU.System)-float64(s.Pre.System)
+	if used > 0 && all > 0 {
+		cpu = used / all * float64(s.CPU.Online) * 100
+	}
+	return
+}
+
+// Stats 的 CPU 是「一顆核心＝100%」。Docker 要取兩次樣，大約花一秒。
+func (c *Client) Stats(ctx context.Context, id string) (memMB int, cpu float64, err error) {
+	var s stats
+	err = c.call(ctx, "GET", "/containers/"+name(id)+"/stats?stream=false", nil, &s)
+	memMB, cpu = s.usage()
+	return
+}

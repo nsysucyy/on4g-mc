@@ -1,0 +1,117 @@
+package dock
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+
+	"on4g-mc/internal/spec"
+)
+
+func server() spec.Server {
+	return spec.Server{ID: "0123456789ab", Name: "create-amy", Owner: "amy", Kind: "forge", Version: "1.20.1",
+		MemMB: 6144, DiskGB: 15, CPU: 1.5, Players: []string{"Amy_1"}}
+}
+
+// 從 JSON 走一遍，斷言的是真正會送給 Docker 的內容。
+func get(t *testing.T, m map[string]any, path string) any {
+	t.Helper()
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v any
+	json.Unmarshal(raw, &v)
+	for _, k := range strings.Split(path, "/") {
+		mm, ok := v.(map[string]any)
+		if !ok {
+			t.Fatalf("%s：走不到 %s", path, k)
+		}
+		v = mm[k]
+	}
+	return v
+}
+
+func TestContainerJSON(t *testing.T) {
+	m := ContainerJSON(server(), "10.231.0.10", "/srv/data/0123456789ab")
+	for path, want := range map[string]string{
+		"Image":                    `"itzg/minecraft-server:2026.12.1-java17"`,
+		"User":                     `"9500:9500"`,
+		"Labels/on4g-mc.id":        `"0123456789ab"`,
+		"StopTimeout":              `90`,
+		"HostConfig/Memory":        `6442450944`,
+		"HostConfig/MemorySwap":    `6442450944`,
+		"HostConfig/NanoCpus":      `1500000000`,
+		"HostConfig/CpuShares":     `256`,
+		"HostConfig/PidsLimit":     `2048`,
+		"HostConfig/CapDrop":       `["ALL"]`,
+		"HostConfig/SecurityOpt":   `["no-new-privileges"]`,
+		"HostConfig/NetworkMode":   `"mcnet"`,
+		"HostConfig/Dns":           `["1.1.1.1","8.8.8.8"]`,
+		"HostConfig/Binds":         `["/srv/data/0123456789ab:/data"]`,
+		"HostConfig/RestartPolicy": `{"MaximumRetryCount":2,"Name":"on-failure"}`,
+		"HostConfig/LogConfig":     `{"Config":{"max-file":"3","max-size":"10m"},"Type":"json-file"}`,
+		"NetworkingConfig/EndpointsConfig/mcnet/IPAMConfig/IPv4Address": `"10.231.0.10"`,
+	} {
+		got, _ := json.Marshal(get(t, m, path))
+		if string(got) != want {
+			t.Errorf("%s = %s，應該是 %s", path, got, want)
+		}
+	}
+	raw, _ := json.Marshal(m)
+	for _, bad := range []string{"Privileged", "PortBindings", "docker.sock", "CapAdd", "Devices"} {
+		if bytes.Contains(raw, []byte(bad)) {
+			t.Errorf("不該出現 %s", bad)
+		}
+	}
+}
+
+func TestCommandArgs(t *testing.T) {
+	got, err := commandArgs("say hi; rm -rf /")
+	if err != nil || !slices.Equal(got, []string{"rcon-cli", "--", "say hi; rm -rf /"}) {
+		t.Errorf("%q %v", got, err)
+	}
+	if got, _ := commandArgs("/list"); got[2] != "list" {
+		t.Errorf("開頭的 / 要拿掉：%q", got)
+	}
+	for _, bad := range []string{"", "  ", "a\nb", "a\rb", "a\x00b", strings.Repeat("長", 1001)} {
+		if _, err := commandArgs(bad); err == nil {
+			t.Errorf("%.10q 應該被拒絕", bad)
+		}
+	}
+	if _, err := commandArgs(strings.Repeat("長", 1000)); err != nil {
+		t.Error(err)
+	}
+}
+
+func frame(kind byte, s string) []byte {
+	h := make([]byte, 8)
+	h[0] = kind
+	binary.BigEndian.PutUint32(h[4:], uint32(len(s)))
+	return append(h, s...)
+}
+
+func TestDemux(t *testing.T) {
+	in := slices.Concat(frame(1, "第一行\n"), frame(2, "錯誤行\n"), frame(1, ""), frame(1, strings.Repeat("x", 9000)))
+	got, err := io.ReadAll(&demux{r: bytes.NewReader(in)})
+	if err != nil || string(got) != "第一行\n錯誤行\n"+strings.Repeat("x", 9000) {
+		t.Errorf("%d bytes, %v", len(got), err)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	var st stats
+	json.Unmarshal([]byte(`{"memory_stats":{"usage":3221225472,"stats":{"inactive_file":1073741824}},
+		"cpu_stats":{"cpu_usage":{"total_usage":3000},"system_cpu_usage":20000,"online_cpus":4},
+		"precpu_stats":{"cpu_usage":{"total_usage":1000},"system_cpu_usage":10000}}`), &st)
+	if mem, cpu := st.usage(); mem != 2048 || cpu != 80 {
+		t.Errorf("mem=%d cpu=%v", mem, cpu)
+	}
+	if mem, cpu := (stats{}).usage(); mem != 0 || cpu != 0 {
+		t.Errorf("沒資料時要是 0：%d %v", mem, cpu)
+	}
+}
