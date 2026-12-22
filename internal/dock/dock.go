@@ -282,13 +282,13 @@ func (d *demux) Close() error { return d.c.Close() }
 func commandArgs(line string) ([]string, error) {
 	line = strings.TrimPrefix(strings.TrimSpace(line), "/")
 	if line == "" {
-		return nil, errors.New("請輸入指令")
+		return nil, spec.Say("請輸入指令")
 	}
 	if utf8.RuneCountInString(line) > 1000 {
-		return nil, errors.New("指令太長了")
+		return nil, spec.Say("指令太長了")
 	}
 	if strings.ContainsFunc(line, unicode.IsControl) {
-		return nil, errors.New("指令只能有一行")
+		return nil, spec.Say("指令只能有一行")
 	}
 	return []string{"rcon-cli", "--", line}, nil
 }
@@ -323,7 +323,7 @@ func (c *Client) exec(ctx context.Context, id string, args []string) (string, er
 		return "", err
 	}
 	if st.ExitCode != 0 {
-		return "", errors.New("伺服器還沒準備好收指令")
+		return "", spec.Say("伺服器還沒準備好收指令")
 	}
 	return string(out), nil
 }

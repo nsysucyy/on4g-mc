@@ -3,7 +3,6 @@
 package spec
 
 import (
-	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -11,6 +10,18 @@ import (
 	"strconv"
 	"strings"
 )
+
+// UserError 是可以直接給使用者看的錯誤；其他錯誤一律只寫進紀錄。
+type UserError string
+
+func (e UserError) Error() string { return string(e) }
+
+func Say(format string, args ...any) error { return UserError(fmt.Sprintf(format, args...)) }
+
+var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+
+// Clean 拿掉終端機的顏色碼和多餘的換行。
+func Clean(line string) string { return strings.TrimRight(ansi.ReplaceAllString(line, ""), " \r\n") }
 
 type Kind string
 
@@ -70,7 +81,7 @@ func ValidID(id string) bool { return idRe.MatchString(id) }
 func JavaTag(version string) (string, error) {
 	m := versionRe.FindStringSubmatch(version)
 	if m == nil {
-		return "", errors.New("遊戲版本要寫成像 1.20.1 這樣")
+		return "", Say("遊戲版本要寫成像 1.20.1 這樣")
 	}
 	major, _ := strconv.Atoi(m[1])
 	minor, _ := strconv.Atoi(m[2])
@@ -89,16 +100,16 @@ func JavaTag(version string) (string, error) {
 // Validate 的錯誤文字會直接給使用者看。
 func (s Server) Validate() error {
 	if !ValidID(s.ID) {
-		return errors.New("伺服器編號不正確")
+		return Say("伺服器編號不正確")
 	}
 	if s.Owner == "" {
-		return errors.New("缺少擁有者")
+		return Say("缺少擁有者")
 	}
 	if !nameRe.MatchString(s.Name) {
-		return errors.New("名字要 3 到 20 個字，只能用小寫英文、數字和 -，頭尾不能是 -")
+		return Say("名字要 3 到 20 個字，只能用小寫英文、數字和 -，頭尾不能是 -")
 	}
 	if slices.Contains(reserved, s.Name) {
-		return errors.New("這個名字是保留的，換一個吧")
+		return Say("這個名字是保留的，換一個吧")
 	}
 	java, err := JavaTag(s.Version)
 	if err != nil {
@@ -112,20 +123,20 @@ func (s Server) Validate() error {
 		minMem = 1024
 	}
 	if s.MemMB < minMem {
-		return fmt.Errorf("記憶體至少要 %d GB", minMem/1024)
+		return Say("記憶體至少要 %d GB", minMem/1024)
 	}
 	if s.DiskGB < 5 {
-		return errors.New("硬碟至少要 5 GB")
+		return Say("硬碟至少要 5 GB")
 	}
 	if !(s.CPU >= 0.5) {
-		return errors.New("CPU 至少要 0.5 核")
+		return Say("CPU 至少要 0.5 核")
 	}
 	if len(s.Players) < 1 || len(s.Players) > 20 {
-		return errors.New("請填 1 到 20 個 Minecraft ID")
+		return Say("請填 1 到 20 個 Minecraft ID")
 	}
 	for _, p := range s.Players {
 		if !playerRe.MatchString(p) {
-			return errors.New("Minecraft ID 是 3 到 16 個英文、數字或底線")
+			return Say("Minecraft ID 是 3 到 16 個英文、數字或底線")
 		}
 	}
 	return nil
@@ -135,21 +146,21 @@ func (s Server) validatePack(java string) error {
 	switch s.Kind {
 	case Vanilla, Forge, NeoForge, Fabric:
 		if s.Pack != "" {
-			return errors.New("這個類型不用填模組包")
+			return Say("這個類型不用填模組包")
 		}
 	case Modrinth:
 		if !slugRe.MatchString(s.Pack) && !packURL(s.Pack, "modrinth.com", modrinthRe) {
-			return errors.New("請貼 Modrinth 模組包的網址，像 https://modrinth.com/modpack/…")
+			return Say("請貼 Modrinth 模組包的網址，像 https://modrinth.com/modpack/…")
 		}
 	case CurseForge:
 		if !packURL(s.Pack, "www.curseforge.com", curseRe) {
-			return errors.New("請貼 CurseForge 模組包的網址，像 https://www.curseforge.com/minecraft/modpacks/…")
+			return Say("請貼 CurseForge 模組包的網址，像 https://www.curseforge.com/minecraft/modpacks/…")
 		}
 		if java == "java8" {
-			return errors.New("CurseForge 模組包目前只支援遊戲版本 1.17 以上")
+			return Say("CurseForge 模組包目前只支援遊戲版本 1.17 以上")
 		}
 	default:
-		return errors.New("不認得的伺服器類型")
+		return Say("不認得的伺服器類型")
 	}
 	return nil
 }

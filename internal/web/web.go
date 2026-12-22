@@ -1,0 +1,235 @@
+// Package web 是 mc.on4g.org 的網頁和 API。這裡沒有任何特權，要動伺服器都得請 mcagent。
+package web
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"time"
+
+	"on4g-mc/internal/agentclient"
+	"on4g-mc/internal/spec"
+	"on4g-mc/internal/sso"
+	"on4g-mc/internal/store"
+)
+
+//go:embed static
+var static embed.FS
+
+type Config struct {
+	Origin  string        // https://mc.on4g.org
+	Allow   []string      // 只收這些位址來的連線（路由器）
+	Outbox  string        // 要寄的信放這裡，由另一支程式寄
+	Recheck time.Duration // 主控台開著時，多久重查一次身分
+}
+
+type SSO interface {
+	Lookup(ctx context.Context, token string) sso.Who
+}
+
+type Web struct {
+	cfg Config
+	db  *store.Store
+	api agentclient.API
+	sso SSO
+	mux *http.ServeMux
+}
+
+// DefaultQuota 是核准時預填的額度。
+var DefaultQuota = store.Quota{Servers: 1, MemMB: 6144, DiskGB: 15, CPU: 2}
+
+func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
+	s := &Web{cfg, db, api, who, http.NewServeMux()}
+	files, err := fs.Sub(static, "static")
+	if err != nil {
+		panic(err)
+	}
+	s.mux.Handle("GET /", http.FileServerFS(files))
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
+	s.mux.HandleFunc("GET /api/me", s.me)
+	s.mux.HandleFunc("POST /api/apply", s.user(s.apply))
+	s.mux.HandleFunc("GET /api/servers", s.user(s.list))
+	s.mux.HandleFunc("POST /api/servers", s.user(s.create))
+	s.mux.HandleFunc("GET /api/servers/{id}", s.server(false, s.show))
+	for _, act := range []string{"start", "stop", "restart"} {
+		s.mux.HandleFunc("POST /api/servers/{id}/"+act, s.server(true, s.power(act)))
+	}
+	s.mux.HandleFunc("POST /api/servers/{id}/delete", s.server(true, s.remove))
+	s.mux.HandleFunc("POST /api/servers/{id}/command", s.server(true, s.command))
+	s.mux.HandleFunc("GET /api/servers/{id}/console", s.server(true, s.console))
+	s.mux.HandleFunc("GET /api/admin/overview", s.admin(s.overview))
+	s.mux.HandleFunc("POST /api/admin/users/{user}/{action}", s.admin(s.decide))
+	return s
+}
+
+func (s *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "same-origin")
+	h.Set("Cache-Control", "no-cache")
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if !slices.Contains(s.cfg.Allow, host) { // 看連線位址，標頭可以造假
+		s.say(w, http.StatusForbidden, "不允許的來源")
+		return
+	}
+	if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("Origin") != s.cfg.Origin {
+		s.say(w, http.StatusForbidden, "請從 "+s.cfg.Origin+" 操作")
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Web) json(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func (s *Web) say(w http.ResponseWriter, code int, msg string) {
+	s.json(w, code, map[string]string{"error": msg})
+}
+
+// message 決定錯誤要用什麼狀態碼、給使用者看什麼。不認得的只寫進紀錄。
+func message(err error) (int, string) {
+	for _, k := range []struct {
+		err  error
+		code int
+	}{
+		{store.ErrQuota, 409}, {store.ErrNameTaken, 409}, {store.ErrState, 409},
+		{store.ErrNotApproved, 403}, {store.ErrNotFound, 404},
+		{agentclient.ErrFull, 409}, {agentclient.ErrBusy, 409},
+		{agentclient.ErrNotFound, 404}, {agentclient.ErrDown, 503},
+	} {
+		if errors.Is(err, k.err) {
+			return k.code, k.err.Error()
+		}
+	}
+	var ue spec.UserError
+	if errors.As(err, &ue) {
+		return 400, ue.Error()
+	}
+	log.Print(err)
+	return 500, "出了點問題，請稍後再試"
+}
+
+func (s *Web) fail(w http.ResponseWriter, err error) {
+	code, msg := message(err)
+	s.say(w, code, msg)
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil {
+		return spec.Say("格式不正確")
+	}
+	return nil
+}
+
+func (s *Web) audit(actor, action, target, detail string) {
+	if err := s.db.Audit(actor, action, target, detail); err != nil {
+		log.Printf("寫操作紀錄失敗：%v", err)
+	}
+}
+
+// ---- 身分
+
+type me struct {
+	store.User
+	Admin bool
+}
+
+// who 查出目前的使用者；沒登入時 ok 是 false。
+func (s *Web) who(r *http.Request) (m me, ok bool, err error) {
+	c, err := r.Cookie("on4g_sso")
+	if err != nil {
+		return me{}, false, nil
+	}
+	w := s.sso.Lookup(r.Context(), c.Value)
+	if w.Username == "" {
+		return me{}, false, nil
+	}
+	u, err := s.db.Touch(w.Username, w.Name, w.Email)
+	if err == nil && w.Admin && u.Status == "none" { // 管理員不用自己審自己
+		if err = s.db.Apply(u.Username, "管理員", "", 1); err == nil {
+			err = s.db.Decide(u.Username, u.Username, "approve", "", DefaultQuota)
+		}
+		if err == nil {
+			u, err = s.db.User(u.Username)
+		}
+	}
+	return me{u, w.Admin}, err == nil, err
+}
+
+type userHandler func(w http.ResponseWriter, r *http.Request, m me)
+type serverHandler func(w http.ResponseWriter, r *http.Request, m me, sv spec.Server)
+
+func (s *Web) user(f userHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		m, ok, err := s.who(r)
+		if err != nil {
+			s.fail(w, err)
+		} else if !ok {
+			s.say(w, http.StatusUnauthorized, "請先登入")
+		} else {
+			f(w, r, m)
+		}
+	}
+}
+
+func (s *Web) admin(f userHandler) http.HandlerFunc {
+	return s.user(func(w http.ResponseWriter, r *http.Request, m me) {
+		if !m.Admin {
+			s.say(w, http.StatusForbidden, "只有管理員可以看")
+			return
+		}
+		f(w, r, m)
+	})
+}
+
+// may 查出這台伺服器，並確認這個人能看；act 表示要操作它。
+// 別人的伺服器一律說找不到，不讓人猜有哪些。
+func (s *Web) may(m me, id string, act bool) (spec.Server, error) {
+	if !spec.ValidID(id) {
+		return spec.Server{}, store.ErrNotFound
+	}
+	sv, err := s.db.Server(id)
+	if err != nil {
+		return sv, err
+	}
+	if m.Admin {
+		return sv, nil
+	}
+	if sv.Owner != m.Username {
+		return sv, store.ErrNotFound
+	}
+	if act && m.Status != "approved" {
+		return sv, store.ErrNotApproved
+	}
+	return sv, nil
+}
+
+func (s *Web) server(act bool, f serverHandler) http.HandlerFunc {
+	return s.user(func(w http.ResponseWriter, r *http.Request, m me) {
+		sv, err := s.may(m, r.PathValue("id"), act)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		f(w, r, m, sv)
+	})
+}
+
+func (s *Web) loginURL() string {
+	return "https://sso.on4g.org/?redirect=" + url.QueryEscape(s.cfg.Origin+"/")
+}

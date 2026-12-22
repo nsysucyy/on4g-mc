@@ -37,17 +37,20 @@ func Listen(path string) (net.Listener, error) {
 func reply(w http.ResponseWriter, v any, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
-		code := ""
+		code, msg := "", "主機處理失敗，請通知管理員"
 		for k, e := range agentclient.Codes {
 			if errors.Is(err, e) {
-				code = k
+				code, msg = k, e.Error()
 			}
 		}
-		if code == "" {
-			log.Print(err)
+		var ue spec.UserError
+		if code == "" && errors.As(err, &ue) {
+			msg = ue.Error()
+		} else if code == "" {
+			log.Print(err) // 內容可能有內部位址或路徑，只留在紀錄裡
 		}
 		w.WriteHeader(http.StatusBadRequest)
-		v = map[string]string{"error": err.Error(), "code": code}
+		v = map[string]string{"error": msg, "code": code}
 	}
 	json.NewEncoder(w).Encode(v)
 }
@@ -56,10 +59,10 @@ func decode(r *http.Request, v any) error {
 	d := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
-		return errors.New("格式不正確")
+		return spec.Say("格式不正確")
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return errors.New("格式不正確")
+		return spec.Say("格式不正確")
 	}
 	return nil
 }

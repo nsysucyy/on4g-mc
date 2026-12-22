@@ -74,7 +74,7 @@ func (c *Client) do(ctx context.Context, method, path string, in any) (*http.Res
 		if known := Codes[e.Code]; known != nil {
 			return nil, known
 		}
-		return nil, errors.New(e.Error)
+		return nil, spec.UserError(e.Error)
 	}
 	return resp, nil
 }

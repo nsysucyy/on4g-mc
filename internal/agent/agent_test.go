@@ -429,3 +429,14 @@ func TestClientOverSocket(t *testing.T) {
 		t.Error("連不到時要說得出來：", err)
 	}
 }
+
+func TestInternalErrorsHidden(t *testing.T) {
+	w := setup(t)
+	w.d.failCreate = true
+	b, _ := json.Marshal(sv("a", "amy", 4096))
+	r := httptest.NewRecorder()
+	Handler(w.a).ServeHTTP(r, httptest.NewRequest("POST", "/v1/servers", strings.NewReader(string(b))))
+	if strings.Contains(r.Body.String(), "docker") || !strings.Contains(r.Body.String(), "主機處理失敗") {
+		t.Errorf("內部錯誤不能外露：%s", r.Body)
+	}
+}

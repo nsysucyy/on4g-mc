@@ -1,0 +1,213 @@
+package web
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"on4g-mc/internal/agentclient"
+	"on4g-mc/internal/routes"
+	"on4g-mc/internal/spec"
+	"on4g-mc/internal/store"
+)
+
+func (s *Web) me(w http.ResponseWriter, r *http.Request) {
+	m, _, err := s.who(r)
+	var used store.Quota
+	if err == nil && m.Username != "" {
+		used, err = s.db.Used(m.Username)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.json(w, 200, map[string]any{"username": m.Username, "name": m.Name, "admin": m.Admin, "status": m.Status,
+		"reason": m.Reason, "quota": m.Quota, "used": used, "login_url": s.loginURL()})
+}
+
+func (s *Web) apply(w http.ResponseWriter, r *http.Request, m me) {
+	var in struct {
+		Want, Need string
+		People     int
+	}
+	err := decode(w, r, &in)
+	in.Want, in.Need = strings.TrimSpace(in.Want), strings.TrimSpace(in.Need)
+	switch {
+	case err != nil:
+	case in.Want == "" || utf8.RuneCountInString(in.Want) > 500:
+		err = spec.Say("請用 500 字以內說明想玩什麼")
+	case utf8.RuneCountInString(in.Need) > 500:
+		err = spec.Say("資源需求請寫在 500 字以內")
+	case in.People < 1 || in.People > 50:
+		err = spec.Say("人數請填 1 到 50")
+	default:
+		err = s.db.Apply(m.Username, in.Want, in.Need, in.People)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.audit(m.Username, "apply", m.Username, "")
+	s.mailApplied(m.Username, in.Want, in.Need, in.People)
+	s.json(w, 200, map[string]bool{"ok": true})
+}
+
+// view 是畫面要的一台伺服器。
+type view struct {
+	spec.Server
+	Address    string   `json:"address"`
+	State      string   `json:"state"`
+	Reason     string   `json:"reason"`
+	LastLines  []string `json:"last_lines"`
+	MemUsedMB  int      `json:"mem_used_mb"`
+	CPUPercent float64  `json:"cpu_percent"`
+	StartedAt  int64    `json:"started_at"`
+}
+
+// views 把名單和主機上的實際狀態合起來。連不到主機時名單照樣給，狀態是 unknown。
+func (s *Web) views(ctx context.Context, list []spec.Server) (out []view, notice string) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	st, err := s.api.List(ctx)
+	if err != nil {
+		message(err)
+		notice = agentclient.ErrDown.Error()
+	}
+	out = []view{}
+	suspended := map[string]bool{}
+	if us, e := s.db.Users("suspended"); e == nil {
+		for _, u := range us {
+			suspended[u.Username] = true
+		}
+	}
+	for _, sv := range list {
+		v := view{Server: sv, Address: sv.Name + routes.Domain, State: "unknown", LastLines: []string{}}
+		if x, ok := st[sv.ID]; ok {
+			v.State, v.Reason, v.LastLines = x.State, x.Reason, x.LastLines
+			v.MemUsedMB, v.CPUPercent, v.StartedAt = x.MemUsedMB, x.CPUPercent, x.StartedAt
+		} else if err == nil {
+			v.State, v.Reason = "error", "主機上找不到這台，請通知管理員"
+		}
+		if suspended[sv.Owner] {
+			v.State, v.Reason = "suspended", ""
+		}
+		out = append(out, v)
+	}
+	return
+}
+
+func (s *Web) list(w http.ResponseWriter, r *http.Request, m me) {
+	l, err := s.db.Servers(m.Username)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	v, notice := s.views(r.Context(), l)
+	s.json(w, 200, map[string]any{"servers": v, "notice": notice})
+}
+
+func (s *Web) show(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
+	v, notice := s.views(r.Context(), []spec.Server{sv})
+	s.json(w, 200, struct {
+		view
+		Notice string `json:"notice"`
+	}{v[0], notice})
+}
+
+func newID() string {
+	b := make([]byte, 6)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (s *Web) create(w http.ResponseWriter, r *http.Request, m me) {
+	var in struct {
+		Name    string    `json:"name"`
+		Kind    spec.Kind `json:"kind"`
+		Version string    `json:"version"`
+		Pack    string    `json:"pack"`
+		MemMB   int       `json:"mem_mb"`
+		DiskGB  int       `json:"disk_gb"`
+		CPU     float64   `json:"cpu"`
+		Players []string  `json:"players"`
+		EULA    bool      `json:"eula"`
+	}
+	if err := decode(w, r, &in); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !in.EULA {
+		s.say(w, 400, "要先同意 Minecraft EULA")
+		return
+	}
+	sv := spec.Server{ID: newID(), Name: in.Name, Owner: m.Username, Kind: in.Kind, Version: in.Version, Pack: in.Pack,
+		MemMB: in.MemMB, DiskGB: in.DiskGB, CPU: in.CPU, Players: in.Players}
+	err := sv.Validate()
+	if err == nil {
+		err = s.db.CreateServer(sv)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	// 使用者關掉網頁也要做完，不然主機和名單會對不起來
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
+	defer cancel()
+	if err := s.api.Create(ctx, sv); err != nil {
+		if e := s.api.Delete(ctx, sv.ID); e != nil && !errors.Is(e, agentclient.ErrNotFound) {
+			message(e) // 寫進紀錄；沒建成時本來就沒東西可刪
+		}
+		if e := s.db.DeleteServer(sv.ID); e != nil {
+			message(e)
+		}
+		s.fail(w, err)
+		return
+	}
+	s.audit(m.Username, "create", sv.Name, "")
+	notice := ""
+	if err := s.api.Start(ctx, sv.ID); err != nil {
+		_, msg := message(err)
+		notice = "已經建好，但還沒開機：" + msg
+	}
+	s.json(w, http.StatusCreated, map[string]string{"id": sv.ID, "notice": notice})
+}
+
+func (s *Web) power(act string) serverHandler {
+	do := map[string]func(context.Context, string) error{
+		"start": s.api.Start, "stop": s.api.Stop, "restart": s.api.Restart}[act]
+	return func(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
+		if err := do(context.WithoutCancel(r.Context()), sv.ID); err != nil {
+			s.fail(w, err)
+			return
+		}
+		s.audit(m.Username, act, sv.Name, "")
+		s.json(w, 200, map[string]bool{"ok": true})
+	}
+}
+
+func (s *Web) remove(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
+	var in struct{ Name string }
+	if err := decode(w, r, &in); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if in.Name != sv.Name {
+		s.say(w, 400, "名字不對，沒有刪除")
+		return
+	}
+	err := s.api.Delete(context.WithoutCancel(r.Context()), sv.ID)
+	if err == nil || errors.Is(err, agentclient.ErrNotFound) { // 主機上早就沒有也算刪好
+		err = s.db.DeleteServer(sv.ID)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.audit(m.Username, "delete", sv.Name, "")
+	s.json(w, 200, map[string]bool{"ok": true})
+}

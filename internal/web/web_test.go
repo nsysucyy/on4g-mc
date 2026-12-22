@@ -1,0 +1,589 @@
+package web
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"on4g-mc/internal/agentclient"
+	"on4g-mc/internal/spec"
+	"on4g-mc/internal/sso"
+	"on4g-mc/internal/store"
+)
+
+const origin = "https://mc.on4g.org"
+
+type fakeAPI struct {
+	mu    sync.Mutex
+	st    map[string]spec.Status
+	calls []string
+	fail  map[string]error // 動作 → 錯誤；"*" 是全部
+	logs  func() io.ReadCloser
+}
+
+func (f *fakeAPI) do(act, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, strings.TrimSpace(act+" "+id))
+	return errors.Join(f.fail[act], f.fail["*"])
+}
+func (f *fakeAPI) set(id, state string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.st[id] = spec.Status{ID: id, State: state, LastLines: []string{}}
+}
+func (f *fakeAPI) seen() []string { f.mu.Lock(); defer f.mu.Unlock(); return slices.Clone(f.calls) }
+
+func (f *fakeAPI) Create(_ context.Context, sv spec.Server) error {
+	err := f.do("create", sv.ID)
+	if err == nil {
+		f.set(sv.ID, "stopped")
+	}
+	return err
+}
+func (f *fakeAPI) Start(_ context.Context, id string) error {
+	err := f.do("start", id)
+	if err == nil {
+		f.set(id, "installing")
+	}
+	return err
+}
+func (f *fakeAPI) Stop(_ context.Context, id string) error    { return f.do("stop", id) }
+func (f *fakeAPI) Restart(_ context.Context, id string) error { return f.do("restart", id) }
+func (f *fakeAPI) Delete(_ context.Context, id string) error  { return f.do("delete", id) }
+func (f *fakeAPI) List(context.Context) (map[string]spec.Status, error) {
+	if err := f.do("list", ""); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := map[string]spec.Status{}
+	for k, v := range f.st {
+		m[k] = v
+	}
+	return m, nil
+}
+func (f *fakeAPI) Host(context.Context) (spec.Host, error) {
+	return spec.Host{PoolMB: 12288, UsedMB: 4096, DiskFreeGB: 90}, f.do("host", "")
+}
+func (f *fakeAPI) Logs(_ context.Context, id string, _ int) (io.ReadCloser, error) {
+	if err := f.do("logs", id); err != nil {
+		return nil, err
+	}
+	return f.logs(), nil
+}
+func (f *fakeAPI) Command(_ context.Context, id, line string) (string, error) {
+	return "好 " + line, f.do("command", id)
+}
+
+type fakeSSO map[string]sso.Who
+
+func (f fakeSSO) Lookup(_ context.Context, tok string) sso.Who { return f[tok] }
+
+type site struct {
+	t      *testing.T
+	h      *Web
+	api    *fakeAPI
+	db     *store.Store
+	outbox string
+}
+
+func setup(t *testing.T) *site {
+	db, err := store.Open(filepath.Join(t.TempDir(), "x.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := &site{t: t, db: db, outbox: t.TempDir(), api: &fakeAPI{st: map[string]spec.Status{}, fail: map[string]error{}}}
+	s.h = New(Config{Origin: origin, Allow: []string{"192.168.8.1"}, Outbox: s.outbox, Recheck: 20 * time.Millisecond},
+		db, s.api, fakeSSO{
+			"amy":  {Username: "amy", Name: "Amy", Email: "amy@on4g.org"},
+			"bob":  {Username: "bob", Name: "Bob", Email: "bob@on4g.org\nBcc: x@evil.example"},
+			"boss": {Username: "boss", Name: "站長", Email: "boss@on4g.org", Admin: true},
+		})
+	return s
+}
+
+func (s *site) req(who, method, path, body string) *http.Request {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.RemoteAddr = "192.168.8.1:5555"
+	if method != "GET" {
+		r.Header.Set("Origin", origin)
+	}
+	if who != "" {
+		r.AddCookie(&http.Cookie{Name: "on4g_sso", Value: who})
+	}
+	return r
+}
+
+func (s *site) send(r *http.Request) (int, map[string]any) {
+	w := httptest.NewRecorder()
+	s.h.ServeHTTP(w, r)
+	m := map[string]any{}
+	json.Unmarshal(w.Body.Bytes(), &m)
+	return w.Code, m
+}
+
+func (s *site) call(who, method, path, body string) (int, map[string]any) {
+	return s.send(s.req(who, method, path, body))
+}
+
+func (s *site) ok(who, method, path, body string) map[string]any {
+	s.t.Helper()
+	c, m := s.call(who, method, path, body)
+	if c >= 300 {
+		s.t.Fatalf("%s %s: %d %v", method, path, c, m)
+	}
+	return m
+}
+
+const quota = `{"quota":{"servers":2,"mem_mb":8192,"disk_gb":30,"cpu":4}}`
+
+func (s *site) approve(who string) {
+	s.t.Helper()
+	s.ok(who, "POST", "/api/apply", `{"want":"Create","need":"","people":3}`)
+	s.ok("boss", "POST", "/api/admin/users/"+who+"/approve", quota)
+}
+
+func body(name string) string {
+	return `{"name":"` + name + `","kind":"forge","version":"1.20.1","pack":"","mem_mb":4096,"disk_gb":10,"cpu":2,"players":["Amy_1"],"eula":true}`
+}
+
+func (s *site) create(who, name string) string {
+	s.t.Helper()
+	return s.ok(who, "POST", "/api/servers", body(name))["id"].(string)
+}
+
+func TestMe(t *testing.T) {
+	s := setup(t)
+	if m := s.ok("", "GET", "/api/me", ""); m["username"] != "" || m["login_url"] != "https://sso.on4g.org/?redirect=https%3A%2F%2Fmc.on4g.org%2F" {
+		t.Errorf("%v", m)
+	}
+	if m := s.ok("amy", "GET", "/api/me", ""); m["username"] != "amy" || m["status"] != "none" || m["admin"] != false {
+		t.Errorf("%v", m)
+	}
+	m := s.ok("boss", "GET", "/api/me", "")
+	if m["admin"] != true || m["status"] != "approved" || m["quota"].(map[string]any)["mem_mb"] != 6144.0 {
+		t.Errorf("管理員不用申請：%v", m)
+	}
+}
+
+func TestApply(t *testing.T) {
+	s := setup(t)
+	for _, bad := range []string{`{"want":" ","people":3}`, `{"want":"x","people":0}`, `{"want":"x","people":51}`,
+		`{"want":"` + strings.Repeat("字", 501) + `","people":1}`, `{"want":"x","need":"` + strings.Repeat("字", 501) + `","people":1}`, `x`} {
+		if c, _ := s.call("amy", "POST", "/api/apply", bad); c != 400 {
+			t.Errorf("%.40s: %d", bad, c)
+		}
+	}
+	if c, _ := s.call("", "POST", "/api/apply", `{"want":"x","people":1}`); c != 401 {
+		t.Error(c)
+	}
+	s.ok("amy", "POST", "/api/apply", `{"want":"`+strings.Repeat("字", 500)+`","people":50}`)
+	if c, m := s.call("amy", "POST", "/api/apply", `{"want":"x","people":1}`); c != 409 {
+		t.Error(c, m)
+	}
+	if c, m := s.call("boss", "POST", "/api/admin/users/amy/deny", `{"reason":""}`); c != 400 || !strings.Contains(m["error"].(string), "原因") {
+		t.Error(c, m)
+	}
+	s.ok("boss", "POST", "/api/admin/users/amy/deny", `{"reason":"太多人"}`)
+	if m := s.ok("amy", "GET", "/api/me", ""); m["status"] != "denied" || m["reason"] != "太多人" {
+		t.Error(m)
+	}
+}
+
+func TestCreate(t *testing.T) {
+	s := setup(t)
+	if c, _ := s.call("amy", "POST", "/api/servers", body("one")); c != 403 {
+		t.Error("沒核准：", c)
+	}
+	s.approve("amy")
+	id := s.create("amy", "one")
+	if !spec.ValidID(id) || !slices.Contains(s.api.seen(), "start "+id) {
+		t.Error("建好要自動開機：", id, s.api.seen())
+	}
+	m := s.ok("amy", "GET", "/api/servers/"+id, "")
+	if m["address"] != "one.mc.on4g.org" || m["state"] != "installing" || m["owner"] != "amy" {
+		t.Errorf("%v", m)
+	}
+	if c, _ := s.call("amy", "POST", "/api/servers", body("one")); c != 409 {
+		t.Error("同名：", c)
+	}
+	if c, m := s.call("amy", "POST", "/api/servers", body("X")); c != 400 || !strings.Contains(m["error"].(string), "名字") {
+		t.Error(c, m)
+	}
+	if c, _ := s.call("amy", "POST", "/api/servers", strings.Replace(body("two"), "{", `{"owner":"bob","id":"ffffffffffff",`, 1)); c != 400 {
+		t.Error("不能自己指定擁有者或編號：", c)
+	}
+	if u := s.ok("amy", "GET", "/api/me", "")["used"].(map[string]any); u["servers"] != 1.0 || u["mem_mb"] != 4096.0 {
+		t.Error(u)
+	}
+}
+
+func TestCreateWhenFull(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.api.fail["start"] = agentclient.ErrFull
+	c, m := s.call("amy", "POST", "/api/servers", body("one"))
+	if c != 201 || !strings.Contains(m["notice"].(string), "主機滿了") {
+		t.Error("建好但先不開，要提醒：", c, m)
+	}
+}
+
+func TestCreateRollback(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.api.fail["create"] = errors.New("docker 10.231.0.1 壞了")
+	c, m := s.call("amy", "POST", "/api/servers", body("one"))
+	if c != 500 || strings.Contains(m["error"].(string), "10.231") {
+		t.Error("內部錯誤不能外露：", c, m)
+	}
+	if l, _ := s.db.Servers(""); len(l) != 0 {
+		t.Error(l)
+	}
+	delete(s.api.fail, "create")
+	s.create("amy", "one")
+}
+
+func TestEULA(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	for _, v := range []string{`"eula":false`, `"eula":null`} {
+		if c, m := s.call("amy", "POST", "/api/servers", strings.Replace(body("one"), `"eula":true`, v, 1)); c != 400 || !strings.Contains(m["error"].(string), "EULA") {
+			t.Error(c, m)
+		}
+	}
+}
+
+var perServer = []struct{ method, path, body string }{
+	{"GET", "", ""}, {"POST", "/start", ""}, {"POST", "/stop", ""}, {"POST", "/restart", ""},
+	{"POST", "/delete", `{"name":"one"}`}, {"GET", "/console", ""}, {"POST", "/command", `{"line":"list"}`},
+}
+
+func TestOwnership(t *testing.T) {
+	s := setup(t)
+	s.api.logs = func() io.ReadCloser { return io.NopCloser(strings.NewReader("")) }
+	s.approve("amy")
+	s.approve("bob")
+	id := s.create("amy", "one")
+	n := len(s.api.seen())
+	for _, p := range perServer {
+		if c, _ := s.call("bob", p.method, "/api/servers/"+id+p.path, p.body); c != 404 {
+			t.Errorf("別人 %s：%d", p.path, c)
+		}
+		if c, _ := s.call("", p.method, "/api/servers/"+id+p.path, p.body); c != 401 {
+			t.Errorf("沒登入 %s：%d", p.path, c)
+		}
+	}
+	if len(s.api.seen()) != n {
+		t.Error("被擋的請求不該碰到主機：", s.api.seen()[n:])
+	}
+	if l := s.ok("bob", "GET", "/api/servers", "")["servers"].([]any); len(l) != 0 {
+		t.Error(l)
+	}
+	for _, p := range perServer {
+		if p.path == "/delete" {
+			continue
+		}
+		if c, m := s.call("boss", p.method, "/api/servers/"+id+p.path, p.body); c != 200 {
+			t.Errorf("管理員 %s：%d %v", p.path, c, m)
+		}
+		if c, m := s.call("amy", p.method, "/api/servers/"+id+p.path, p.body); c != 200 {
+			t.Errorf("本人 %s：%d %v", p.path, c, m)
+		}
+	}
+}
+
+func TestDelete(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	if c, _ := s.call("amy", "POST", "/api/servers/"+id+"/delete", `{"name":"two"}`); c != 400 {
+		t.Error("名字要打對：", c)
+	}
+	s.api.fail["delete"] = agentclient.ErrBusy
+	if c, _ := s.call("amy", "POST", "/api/servers/"+id+"/delete", `{"name":"one"}`); c != 409 {
+		t.Error(c)
+	}
+	if _, err := s.db.Server(id); err != nil {
+		t.Error("主機沒刪成，名單就要留著")
+	}
+	s.api.fail["delete"] = agentclient.ErrNotFound // 主機上早就沒了
+	s.ok("amy", "POST", "/api/servers/"+id+"/delete", `{"name":"one"}`)
+	if c, _ := s.call("amy", "GET", "/api/servers/"+id, ""); c != 404 {
+		t.Error(c)
+	}
+}
+
+func TestAdminOnly(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	paths := []struct{ m, p string }{{"GET", "/api/admin/overview"}}
+	for _, a := range []string{"approve", "deny", "suspend", "resume", "quota"} {
+		paths = append(paths, struct{ m, p string }{"POST", "/api/admin/users/amy/" + a})
+	}
+	for _, p := range paths {
+		if c, _ := s.call("amy", p.m, p.p, "{}"); c != 403 {
+			t.Errorf("%s 一般使用者 %d", p.p, c)
+		}
+		if c, _ := s.call("", p.m, p.p, "{}"); c != 401 {
+			t.Errorf("%s 沒登入 %d", p.p, c)
+		}
+	}
+	id := s.create("amy", "one")
+	m := s.ok("boss", "GET", "/api/admin/overview", "")
+	if len(m["servers"].([]any)) != 1 || len(m["users"].([]any)) != 2 || m["host"].(map[string]any)["pool_mb"] != 12288.0 {
+		t.Errorf("%v", m)
+	}
+	if id == "" || len(m["audit"].([]any)) == 0 {
+		t.Error(m["audit"])
+	}
+	if c, _ := s.call("boss", "POST", "/api/admin/users/amy/promote", "{}"); c != 404 && c != 400 {
+		t.Error(c)
+	}
+	if c, _ := s.call("boss", "POST", "/api/admin/users/nobody/suspend", `{"reason":"x"}`); c != 404 {
+		t.Error(c)
+	}
+}
+
+func TestOrigin(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	paths := []string{"/api/apply", "/api/servers", "/api/admin/users/amy/suspend"}
+	for _, p := range perServer {
+		if p.method == "POST" {
+			paths = append(paths, "/api/servers/"+id+p.path)
+		}
+	}
+	for _, p := range paths {
+		for _, o := range []string{"", "null", "https://evil.example", "https://mc.on4g.org.evil.example", "http://mc.on4g.org", "https://chat.on4g.org"} {
+			r := s.req("boss", "POST", p, `{"reason":"x"}`)
+			r.Header.Del("Origin")
+			if o != "" {
+				r.Header.Set("Origin", o)
+			}
+			if c, _ := s.send(r); c != 403 {
+				t.Errorf("%s Origin=%q: %d", p, o, c)
+			}
+		}
+	}
+}
+
+func TestOnlyRouter(t *testing.T) {
+	s := setup(t)
+	for _, p := range []string{"/", "/api/me", "/healthz"} {
+		r := s.req("boss", "GET", p, "")
+		r.RemoteAddr = "10.231.0.10:4000" // 遊戲容器
+		r.Header.Set("X-Forwarded-For", "192.168.8.1")
+		if c, _ := s.send(r); c != 403 {
+			t.Errorf("%s: %d", p, c)
+		}
+		if c, _ := s.call("", "GET", p, ""); c != 200 {
+			t.Errorf("%s: %d", p, c)
+		}
+	}
+}
+
+func TestHeaders(t *testing.T) {
+	s := setup(t)
+	w := httptest.NewRecorder()
+	s.h.ServeHTTP(w, s.req("", "GET", "/", ""))
+	h := w.Header()
+	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Error(csp)
+	}
+	if h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Error(h)
+	}
+}
+
+func TestAgentDown(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	s.api.fail["*"] = agentclient.ErrDown
+	m := s.ok("amy", "GET", "/api/servers", "")
+	l := m["servers"].([]any)
+	if m["notice"] != "暫時連不到主機" || len(l) != 1 || l[0].(map[string]any)["state"] != "unknown" {
+		t.Errorf("%v", m)
+	}
+	if c, _ := s.call("amy", "POST", "/api/servers/"+id+"/start", ""); c != 503 {
+		t.Error(c)
+	}
+	if m := s.ok("boss", "GET", "/api/admin/overview", ""); m["notice"] != "暫時連不到主機" {
+		t.Error(m["notice"])
+	}
+}
+
+func TestSuspend(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	a, b := s.create("amy", "one"), s.create("amy", "two")
+	s.ok("boss", "POST", "/api/admin/users/amy/suspend", `{"reason":"違規"}`)
+	for _, id := range []string{a, b} {
+		if !slices.Contains(s.api.seen(), "stop "+id) {
+			t.Error("沒關：", id)
+		}
+		for _, act := range []string{"start", "restart", "stop", "command", "delete"} {
+			if c, _ := s.call("amy", "POST", "/api/servers/"+id+"/"+act, `{}`); c != 403 {
+				t.Errorf("停權後 %s：%d", act, c)
+			}
+		}
+	}
+	if m := s.ok("amy", "GET", "/api/servers/"+a, ""); m["state"] != "suspended" {
+		t.Error(m)
+	}
+	// 停權當下剛好在重開的（或開著但沒回應的），之後會補關
+	n := len(s.api.seen())
+	s.api.set(a, "error")
+	s.api.set(b, "stopped")
+	s.h.Enforce(context.Background())
+	if got := s.api.seen()[n:]; !slices.Contains(got, "stop "+a) || slices.Contains(got, "stop "+b) {
+		t.Error(got)
+	}
+	s.ok("boss", "POST", "/api/admin/users/amy/resume", `{}`)
+	s.ok("amy", "POST", "/api/servers/"+a+"/start", "")
+}
+
+func (s *site) stream(who, id string) (*bufio.Reader, func()) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RemoteAddr = "192.168.8.1:1"
+		s.h.ServeHTTP(w, r)
+	}))
+	r, _ := http.NewRequest("GET", srv.URL+"/api/servers/"+id+"/console", nil)
+	r.AddCookie(&http.Cookie{Name: "on4g_sso", Value: who})
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		s.t.Fatal(ct)
+	}
+	return bufio.NewReader(resp.Body), func() { resp.Body.Close(); srv.Close() }
+}
+
+func TestConsole(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	s.api.logs = func() io.ReadCloser {
+		return io.NopCloser(strings.NewReader("\x1b[31m紅字\x1b[0m\r\n<img src=x>\n"))
+	}
+	r, done := s.stream("amy", id)
+	defer done()
+	got, _ := io.ReadAll(r)
+	if want := "data: \"紅字\"\n\ndata: \"\\u003cimg src=x\\u003e\"\n\nevent: end\ndata: 1\n\n"; string(got) != want {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestConsoleCut(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	pr, pw := io.Pipe()
+	s.api.logs = func() io.ReadCloser { return pr }
+	r, done := s.stream("amy", id)
+	defer done()
+	go io.WriteString(pw, "hi\n")
+	if l, _ := r.ReadString('\n'); l != "data: \"hi\"\n" {
+		t.Fatalf("%q", l)
+	}
+	s.ok("boss", "POST", "/api/admin/users/amy/suspend", `{"reason":"x"}`)
+	end := make(chan string)
+	go func() { b, _ := io.ReadAll(r); end <- string(b) }()
+	select {
+	case rest := <-end:
+		if strings.Contains(rest, "event: end") {
+			t.Error("被切斷不該說成伺服器關機")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("停權後主控台沒斷")
+	}
+	if _, err := pw.Write([]byte("x")); err == nil {
+		t.Error("跟主機的連線也要關")
+	}
+}
+
+func TestCommand(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	if m := s.ok("amy", "POST", "/api/servers/"+id+"/command", `{"line":"list"}`); m["output"] != "好 list" {
+		t.Error(m)
+	}
+}
+
+func TestAudit(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	for _, act := range []string{"start", "stop", "restart"} {
+		s.ok("amy", "POST", "/api/servers/"+id+"/"+act, "")
+	}
+	s.ok("amy", "POST", "/api/servers/"+id+"/command", `{"line":"op Bob"}`)
+	s.ok("boss", "POST", "/api/servers/"+id+"/delete", `{"name":"one"}`)
+	l, _ := s.db.AuditList(100)
+	var got []string
+	for _, a := range slices.Backward(l) {
+		got = append(got, a.Actor+" "+a.Action+" "+a.Target)
+	}
+	want := []string{"amy apply amy", "boss approve amy", "amy create one", "amy start one", "amy stop one",
+		"amy restart one", "amy command one", "boss delete one"}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	if l[1].Detail != "op Bob" {
+		t.Error(l[1])
+	}
+}
+
+func TestMail(t *testing.T) {
+	s := setup(t)
+	mails := func() (out []Mail) {
+		fs, _ := filepath.Glob(s.outbox + "/*.json")
+		for _, f := range fs {
+			var m Mail
+			b, _ := os.ReadFile(f)
+			json.Unmarshal(b, &m)
+			out = append(out, m)
+			os.Remove(f)
+		}
+		return
+	}
+	one := func(when, to, has string) {
+		t.Helper()
+		l := mails()
+		if len(l) != 1 || l[0].To != to || !strings.Contains(l[0].Subject+l[0].Body, has) {
+			t.Errorf("%s：%+v", when, l)
+		}
+	}
+	s.ok("amy", "POST", "/api/apply", `{"want":"想玩 Create","people":3}`)
+	one("申請", "admin@on4g.org", "想玩 Create")
+	s.ok("boss", "POST", "/api/admin/users/amy/deny", `{"reason":"人太多"}`)
+	one("退回", "amy@on4g.org", "人太多")
+	s.ok("amy", "POST", "/api/apply", `{"want":"x","people":3}`)
+	mails()
+	s.ok("boss", "POST", "/api/admin/users/amy/approve", quota)
+	one("核准", "amy@on4g.org", origin)
+	s.ok("boss", "POST", "/api/admin/users/amy/suspend", `{"reason":"違規"}`)
+	one("停權", "amy@on4g.org", "違規")
+	s.approve("bob")
+	for _, m := range mails() {
+		if m.To != "admin@on4g.org" {
+			t.Errorf("信箱有換行就不能寄：%q", m.To)
+		}
+	}
+}

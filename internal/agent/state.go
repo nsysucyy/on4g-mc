@@ -3,11 +3,11 @@ package agent
 import (
 	"bufio"
 	"io"
-	"regexp"
 	"strings"
 	"time"
 
 	"on4g-mc/internal/dock"
+	"on4g-mc/internal/spec"
 )
 
 const (
@@ -58,14 +58,12 @@ func Classify(i dock.Info, installedOnce bool, last []string, now time.Time) (st
 	return "error", "啟動失敗，看下面最後幾行"
 }
 
-var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
-
 func lastLines(r io.Reader) []string {
 	out := []string{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
-		l := strings.TrimSpace(ansi.ReplaceAllString(sc.Text(), ""))
+		l := strings.TrimSpace(spec.Clean(sc.Text()))
 		if l == "" {
 			continue
 		}

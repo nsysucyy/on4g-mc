@@ -38,7 +38,7 @@ func (d *Disk) Create(id string, gb int) (dataDir string, err error) {
 		return "", errID
 	}
 	if d.FreeGB() < gb+d.reserve {
-		return "", errors.New("主機硬碟空間不夠了，請聯絡管理員")
+		return "", spec.Say("主機硬碟空間不夠了，請聯絡管理員")
 	}
 	for _, p := range []string{filepath.Join(d.root, "img"), filepath.Join(d.root, "data")} {
 		if err := os.MkdirAll(p, 0o700); err != nil {

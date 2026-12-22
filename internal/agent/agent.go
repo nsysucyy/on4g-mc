@@ -150,7 +150,7 @@ func (a *Agent) freeIP() (string, error) {
 			return ip, nil
 		}
 	}
-	return "", errors.New("伺服器數量到上限了")
+	return "", spec.Say("伺服器數量到上限了")
 }
 
 func (a *Agent) Create(ctx context.Context, sv spec.Server) (err error) {
@@ -158,13 +158,13 @@ func (a *Agent) Create(ctx context.Context, sv spec.Server) (err error) {
 		return err
 	}
 	if sv.MemMB > a.cfg.PoolMB {
-		return fmt.Errorf("主機最多只能給遊戲 %.1f GB 記憶體", float64(a.cfg.PoolMB)/1024)
+		return spec.Say("主機最多只能給遊戲 %.1f GB 記憶體", float64(a.cfg.PoolMB)/1024)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, r := range a.recs {
 		if id == sv.ID || r.Server.Name == sv.Name {
-			return errors.New("這個名字有人用了")
+			return spec.Say("這個名字有人用了")
 		}
 	}
 	ip, err := a.freeIP()

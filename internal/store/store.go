@@ -159,7 +159,7 @@ func (s *Store) Decide(admin, username, action, reason string, q Quota) error {
 	switch action {
 	case "approve", "quota":
 		if q.Servers < 1 || q.MemMB < 1024 || q.DiskGB < 5 || !(q.CPU >= 0.5) {
-			return errors.New("額度至少要 1 台、1 GB 記憶體、5 GB 硬碟、0.5 核")
+			return spec.Say("額度至少要 1 台、1 GB 記憶體、5 GB 硬碟、0.5 核")
 		}
 		from, to := "pending", "approved"
 		if action == "quota" {
@@ -170,7 +170,7 @@ func (s *Store) Decide(admin, username, action, reason string, q Quota) error {
 			to, q.Servers, q.MemMB, q.DiskGB, q.CPU, time.Now().Unix(), admin, username, from))
 	case "deny", "suspend":
 		if reason == "" {
-			return errors.New("請寫原因，對方會看到")
+			return spec.Say("請寫原因，對方會看到")
 		}
 		if action == "deny" {
 			return set("pending", "denied")
@@ -179,7 +179,7 @@ func (s *Store) Decide(admin, username, action, reason string, q Quota) error {
 	case "resume":
 		return set("suspended", "approved")
 	}
-	return errors.New("不認得的操作")
+	return spec.Say("不認得的操作")
 }
 
 const usedSQL = `SELECT COUNT(*), COALESCE(SUM(mem),0), COALESCE(SUM(disk),0), COALESCE(SUM(cpu),0)
