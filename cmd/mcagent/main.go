@@ -1,0 +1,69 @@
+// mcagent：唯一能操作 Docker 的程式（等於 root）。只在 unix socket 上聽，不碰網路。
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"on4g-mc/internal/agent"
+	"on4g-mc/internal/disk"
+	"on4g-mc/internal/dock"
+)
+
+func env(k, d string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return d
+}
+
+func run(name string, args ...string) error {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	if err != nil {
+		return errors.New(name + "：" + strings.TrimSpace(string(out)) + "（" + err.Error() + "）")
+	}
+	return nil
+}
+
+func main() {
+	log.SetFlags(0) // 時間由 journald 記
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	root := env("MC_ROOT", "/var/lib/on4g-mc/agent")
+	pool, _ := strconv.Atoi(os.Getenv("MC_POOL_MB"))
+	reserve, err := strconv.Atoi(env("MC_RESERVE_GB", "20"))
+	if err != nil {
+		log.Fatal("MC_RESERVE_GB 要是數字")
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		log.Fatal(err)
+	}
+	cfg := agent.Config{Root: root, PoolMB: pool, Routes: env("MC_ROUTES", "/var/lib/on4g-mc/routes/routes.json")}
+	if reload := strings.Fields(env("MC_RELOAD", "systemctl reload on4g-mc-router")); reload[0] != "none" {
+		cfg.Reload = func() error { return run(reload[0], reload[1:]...) }
+	}
+	a, err := agent.New(ctx, cfg, dock.New(env("MC_DOCKER", "/var/run/docker.sock")), disk.New(root, reserve, run))
+	if err != nil {
+		log.Fatal(err)
+	}
+	ln, err := agent.Listen(env("MC_SOCK", "/run/on4g-mc/agent.sock"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	go a.Run(ctx)
+	srv := &http.Server{Handler: agent.Handler(a)}
+	go func() { <-ctx.Done(); srv.Close() }() // 遊戲容器繼續跑，不受影響
+	log.Printf("mcagent 就緒，遊戲可用記憶體 %d MB", pool)
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}

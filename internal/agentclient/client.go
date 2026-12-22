@@ -1,0 +1,130 @@
+// Package agentclient 是 mcweb 用來跟 mcagent 說話的介面（unix socket 上的 HTTP）。
+package agentclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	"on4g-mc/internal/spec"
+)
+
+type API interface {
+	Create(ctx context.Context, sv spec.Server) error
+	Start(ctx context.Context, id string) error
+	Stop(ctx context.Context, id string) error    // 開始關機就回來，不等關完
+	Restart(ctx context.Context, id string) error // 同上
+	Delete(ctx context.Context, id string) error
+	List(ctx context.Context) (map[string]spec.Status, error)
+	Host(ctx context.Context) (spec.Host, error)
+	Logs(ctx context.Context, id string, tail int) (io.ReadCloser, error) // 會一直跟著新的輸出
+	Command(ctx context.Context, id, line string) (string, error)
+}
+
+var (
+	ErrFull     = errors.New("目前主機滿了，等別人關機後再試")
+	ErrBusy     = errors.New("上一個動作還沒做完，請稍等")
+	ErrNotFound = errors.New("找不到這台伺服器")
+	ErrDown     = errors.New("暫時連不到主機")
+)
+
+// Codes 是錯誤在線路上的代號。
+var Codes = map[string]error{"full": ErrFull, "busy": ErrBusy, "notfound": ErrNotFound}
+
+type Client struct{ http *http.Client }
+
+func New(sock string) *Client {
+	return &Client{&http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", sock)
+		},
+	}}}
+}
+
+func (c *Client) do(ctx context.Context, method, path string, in any) (*http.Response, error) {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://agent/v1"+path, body)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, errors.Join(ErrDown, err)
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		var e struct{ Error, Code string }
+		if json.NewDecoder(resp.Body).Decode(&e) != nil || e.Error == "" {
+			return nil, ErrDown
+		}
+		if known := Codes[e.Code]; known != nil {
+			return nil, known
+		}
+		return nil, errors.New(e.Error)
+	}
+	return resp, nil
+}
+
+func (c *Client) call(ctx context.Context, method, path string, in, out any) error {
+	resp, err := c.do(ctx, method, path, in)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func one(id, act string) string { return "/servers/" + url.PathEscape(id) + act }
+
+func (c *Client) Create(ctx context.Context, sv spec.Server) error {
+	return c.call(ctx, "POST", "/servers", sv, nil)
+}
+func (c *Client) Start(ctx context.Context, id string) error {
+	return c.call(ctx, "POST", one(id, "/start"), nil, nil)
+}
+func (c *Client) Stop(ctx context.Context, id string) error {
+	return c.call(ctx, "POST", one(id, "/stop"), nil, nil)
+}
+func (c *Client) Restart(ctx context.Context, id string) error {
+	return c.call(ctx, "POST", one(id, "/restart"), nil, nil)
+}
+func (c *Client) Delete(ctx context.Context, id string) error {
+	return c.call(ctx, "DELETE", one(id, ""), nil, nil)
+}
+func (c *Client) List(ctx context.Context) (m map[string]spec.Status, err error) {
+	err = c.call(ctx, "GET", "/servers", nil, &m)
+	return
+}
+func (c *Client) Host(ctx context.Context) (h spec.Host, err error) {
+	err = c.call(ctx, "GET", "/host", nil, &h)
+	return
+}
+func (c *Client) Logs(ctx context.Context, id string, tail int) (io.ReadCloser, error) {
+	resp, err := c.do(ctx, "GET", one(id, "/logs?tail="+strconv.Itoa(tail)), nil)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+func (c *Client) Command(ctx context.Context, id, line string) (string, error) {
+	var out struct{ Output string }
+	err := c.call(ctx, "POST", one(id, "/command"), map[string]string{"line": line}, &out)
+	return out.Output, err
+}

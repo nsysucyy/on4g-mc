@@ -1,0 +1,431 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"on4g-mc/internal/agentclient"
+	"on4g-mc/internal/dock"
+	"on4g-mc/internal/spec"
+)
+
+var ctx = context.Background()
+
+// fakeDock 記住每個容器的狀態，行為跟 Docker 一樣（沒建立就不能開）。
+type fakeDock struct {
+	mu         sync.Mutex
+	c          map[string]dock.Info
+	ips        map[string]string
+	failCreate bool
+	stopGate   chan struct{} // 有設的話，關機要等它
+	calls      int
+	log        string
+}
+
+func newDock() *fakeDock { return &fakeDock{c: map[string]dock.Info{}, ips: map[string]string{}} }
+
+func (f *fakeDock) lock() func() { f.mu.Lock(); f.calls++; return f.mu.Unlock }
+
+func (f *fakeDock) EnsureNetwork(context.Context) error { return nil }
+func (f *fakeDock) Create(_ context.Context, sv spec.Server, ip, _ string) error {
+	defer f.lock()()
+	if f.failCreate {
+		return errors.New("docker 壞了")
+	}
+	f.c[sv.ID], f.ips[sv.ID] = dock.Info{Exists: true}, ip
+	return nil
+}
+func (f *fakeDock) Start(_ context.Context, id string) error {
+	defer f.lock()()
+	if !f.c[id].Exists {
+		return errors.New("沒有這個容器")
+	}
+	f.c[id] = dock.Info{Exists: true, Running: true, Health: "starting", StartedAt: time.Now().Unix()}
+	return nil
+}
+func (f *fakeDock) Stop(_ context.Context, id string) error {
+	if f.stopGate != nil {
+		<-f.stopGate
+	}
+	defer f.lock()()
+	i := f.c[id]
+	i.Running, i.Health, i.ExitCode = false, "", 137 // 逾時被砍掉也算正常關機
+	f.c[id] = i
+	return nil
+}
+func (f *fakeDock) Remove(_ context.Context, id string) error {
+	defer f.lock()()
+	delete(f.c, id)
+	return nil
+}
+func (f *fakeDock) Inspect(_ context.Context, id string) (dock.Info, error) {
+	defer f.lock()()
+	return f.c[id], nil
+}
+func (f *fakeDock) Logs(context.Context, string, int, bool) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(f.log)), nil
+}
+func (f *fakeDock) Command(_ context.Context, _, line string) (string, error) {
+	return "收到 " + line, nil
+}
+func (f *fakeDock) Stats(context.Context, string) (int, float64, error) { return 512, 12.5, nil }
+
+func (f *fakeDock) set(id string, i dock.Info) { defer f.lock()(); f.c[id] = i }
+
+type fakeDisk struct {
+	mu            sync.Mutex
+	live, trashed []string
+	mounts        int
+}
+
+func (f *fakeDisk) Create(id string, _ int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.live = append(f.live, id)
+	return "/data/" + id, nil
+}
+func (f *fakeDisk) Mount(id string) (string, error) { f.mounts++; return "/data/" + id, nil }
+func (f *fakeDisk) Trash(id string) error {
+	f.live = slices.DeleteFunc(f.live, func(x string) bool { return x == id })
+	f.trashed = append(f.trashed, id)
+	return nil
+}
+func (f *fakeDisk) Purge(time.Time) ([]string, error) { return nil, nil }
+func (f *fakeDisk) FreeGB() int                       { return 100 }
+
+type world struct {
+	a      *Agent
+	d      *fakeDock
+	k      *fakeDisk
+	cfg    Config
+	reload int
+}
+
+func setup(t *testing.T) *world {
+	w := &world{d: newDock(), k: &fakeDisk{}, cfg: Config{Root: t.TempDir(), PoolMB: 6144}}
+	w.cfg.Routes = filepath.Join(w.cfg.Root, "routes.json")
+	w.cfg.Reload = func() error { w.reload++; return nil }
+	w.open(t)
+	return w
+}
+
+func (w *world) open(t *testing.T) {
+	t.Helper()
+	var err error
+	if w.a, err = New(ctx, w.cfg, w.d, w.k); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w *world) routes() string { b, _ := os.ReadFile(w.cfg.Routes); return string(b) }
+
+func sv(id, name string, mem int) spec.Server {
+	return spec.Server{ID: strings.Repeat(id, 12), Name: name, Owner: "amy", Kind: "forge", Version: "1.20.1",
+		MemMB: mem, DiskGB: 5, CPU: 1, Players: []string{"Amy_1"}}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 等背景的關機做完
+func (w *world) wait(t *testing.T, id, state string) spec.Status {
+	t.Helper()
+	for range 200 {
+		l, err := w.a.List(ctx)
+		must(t, err)
+		if l[id].State == state {
+			return l[id]
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	l, _ := w.a.List(ctx)
+	t.Fatalf("一直沒變成 %s：%+v", state, l[id])
+	return spec.Status{}
+}
+
+func TestLifecycle(t *testing.T) {
+	w := setup(t)
+	s := sv("a", "amy", 4096)
+	must(t, w.a.Create(ctx, s))
+	w.wait(t, s.ID, "stopped")
+	if want := `{"mappings":{"amy.mc.on4g.org":"10.231.0.10:25565"}}`; w.routes() != want || w.reload == 0 {
+		t.Errorf("%s reload=%d", w.routes(), w.reload)
+	}
+	must(t, w.a.Start(ctx, s.ID))
+	w.wait(t, s.ID, "installing")
+	must(t, w.a.Start(ctx, s.ID)) // 已經開著再按一次沒關係
+	w.d.set(s.ID, dock.Info{Exists: true, Running: true, Health: "healthy", StartedAt: 5})
+	if st := w.wait(t, s.ID, "running"); st.StartedAt != 5 {
+		t.Errorf("%+v", st)
+	}
+	must(t, w.a.Stop(ctx, s.ID))
+	w.wait(t, s.ID, "stopped") // 結束碼 137，但是是自己關的
+	must(t, w.a.Start(ctx, s.ID))
+	w.wait(t, s.ID, "starting") // 裝過一次就不再叫安裝中
+}
+
+func TestStopping(t *testing.T) {
+	w := setup(t)
+	w.d.stopGate = make(chan struct{})
+	s := sv("a", "amy", 4096)
+	must(t, w.a.Create(ctx, s))
+	must(t, w.a.Start(ctx, s.ID))
+	must(t, w.a.Stop(ctx, s.ID)) // 不等關機做完
+	w.wait(t, s.ID, "stopping")
+	for name, err := range map[string]error{"開": w.a.Start(ctx, s.ID), "刪": w.a.Delete(ctx, s.ID), "重開": w.a.Restart(ctx, s.ID)} {
+		if !errors.Is(err, agentclient.ErrBusy) {
+			t.Errorf("關機中%s：%v", name, err)
+		}
+	}
+	close(w.d.stopGate)
+	w.wait(t, s.ID, "stopped")
+}
+
+func TestRestart(t *testing.T) {
+	w := setup(t)
+	a, b := sv("a", "one", 4096), sv("b", "two", 4096)
+	must(t, w.a.Create(ctx, a))
+	must(t, w.a.Create(ctx, b))
+	must(t, w.a.Start(ctx, a.ID))
+	w.d.stopGate = make(chan struct{})
+	must(t, w.a.Restart(ctx, a.ID))
+	if err := w.a.Start(ctx, b.ID); !errors.Is(err, agentclient.ErrFull) {
+		t.Errorf("重開途中位子要留著：%v", err)
+	}
+	close(w.d.stopGate)
+	w.wait(t, a.ID, "installing")
+}
+
+func TestPoolConcurrentStart(t *testing.T) {
+	w := setup(t)
+	a, b := sv("a", "one", 4096), sv("b", "two", 4096)
+	must(t, w.a.Create(ctx, a))
+	must(t, w.a.Create(ctx, b))
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, id := range []string{a.ID, b.ID} {
+		wg.Go(func() { errs[i] = w.a.Start(ctx, id) })
+	}
+	wg.Wait()
+	if (errs[0] == nil) == (errs[1] == nil) || !errors.Is(errors.Join(errs...), agentclient.ErrFull) {
+		t.Errorf("%v", errs)
+	}
+}
+
+func TestPoolCountsOnlyRunning(t *testing.T) {
+	w := setup(t)
+	a, b := sv("a", "one", 4096), sv("b", "two", 4096)
+	must(t, w.a.Create(ctx, a))
+	must(t, w.a.Create(ctx, b))
+	must(t, w.a.Start(ctx, a.ID))
+	if h, _ := w.a.Host(ctx); h != (spec.Host{PoolMB: 6144, UsedMB: 4096, DiskFreeGB: 100}) {
+		t.Errorf("%+v", h)
+	}
+	must(t, w.a.Stop(ctx, a.ID))
+	w.wait(t, a.ID, "stopped")
+	must(t, w.a.Start(ctx, b.ID))
+	if err := w.a.Create(ctx, sv("c", "big", 6145)); err == nil {
+		t.Error("比總額還大的永遠開不了，建立時就要擋")
+	}
+}
+
+func TestDeleteKeepsData(t *testing.T) {
+	w := setup(t)
+	s := sv("a", "amy", 4096)
+	must(t, w.a.Create(ctx, s))
+	must(t, w.a.Start(ctx, s.ID))
+	must(t, w.a.Delete(ctx, s.ID))
+	if len(w.d.c) != 0 || w.routes() != `{"mappings":{}}` || !slices.Equal(w.k.trashed, []string{s.ID}) {
+		t.Errorf("%v %s %v", w.d.c, w.routes(), w.k.trashed)
+	}
+	if err := w.a.Start(ctx, s.ID); !errors.Is(err, agentclient.ErrNotFound) {
+		t.Error(err)
+	}
+	must(t, w.a.Create(ctx, sv("b", "amy", 2048))) // 名字和 IP 都能再用
+	if w.d.ips[strings.Repeat("b", 12)] != "10.231.0.10" {
+		t.Error(w.d.ips)
+	}
+}
+
+func TestCreateRollback(t *testing.T) {
+	w := setup(t)
+	w.d.failCreate = true
+	s := sv("a", "amy", 4096)
+	if w.a.Create(ctx, s) == nil {
+		t.Fatal("應該失敗")
+	}
+	if len(w.k.live) != 0 || strings.Contains(w.routes(), "amy") {
+		t.Errorf("%v %s", w.k.live, w.routes())
+	}
+	w.d.failCreate = false
+	must(t, w.a.Create(ctx, s))
+	if w.d.ips[s.ID] != "10.231.0.10" {
+		t.Error("IP 沒還回來", w.d.ips)
+	}
+	if err := w.a.Create(ctx, sv("b", "amy", 2048)); err == nil {
+		t.Error("同名要擋")
+	}
+	if err := w.a.Create(ctx, s); err == nil {
+		t.Error("同編號要擋")
+	}
+}
+
+func TestRecover(t *testing.T) {
+	w := setup(t)
+	a, b := sv("a", "one", 2048), sv("b", "two", 2048)
+	must(t, w.a.Create(ctx, a))
+	must(t, w.a.Create(ctx, b))
+	must(t, w.a.Start(ctx, a.ID))
+	w.d.set(a.ID, dock.Info{Exists: true, Running: true, Health: "healthy", StartedAt: 1})
+	w.wait(t, a.ID, "running")
+	before := w.routes()
+	os.Remove(w.cfg.Routes)
+	w.d.set(b.ID, dock.Info{}) // 容器被人清掉了，資料還在
+	w.k.mounts = 0
+	w.open(t)
+	if w.routes() != before || w.k.mounts != 2 {
+		t.Errorf("%s 掛載 %d 次", w.routes(), w.k.mounts)
+	}
+	w.wait(t, a.ID, "running")
+	w.wait(t, b.ID, "stopped")
+	must(t, w.a.Start(ctx, b.ID)) // 會自動重建容器
+	w.wait(t, b.ID, "installing")
+	w.d.set(a.ID, dock.Info{Exists: true, Running: true, Health: "starting", StartedAt: time.Now().Unix()})
+	w.wait(t, a.ID, "starting") // 記得裝過了
+}
+
+// NUC 突然斷電：容器的結束碼不是 0，但不是伺服器的錯。
+func TestHostRebooted(t *testing.T) {
+	w := setup(t)
+	s := sv("a", "amy", 4096)
+	must(t, w.a.Create(ctx, s))
+	must(t, w.a.Start(ctx, s.ID))
+	w.a.boot = time.Now().Add(time.Hour)
+	w.d.set(s.ID, dock.Info{Exists: true, ExitCode: 255, StartedAt: time.Now().Unix()})
+	w.wait(t, s.ID, "stopped")
+}
+
+func TestErrorHasLastLines(t *testing.T) {
+	w := setup(t)
+	s := sv("a", "amy", 4096)
+	must(t, w.a.Create(ctx, s))
+	must(t, w.a.Start(ctx, s.ID))
+	w.d.log = "x\nMinecraft version 1.20.99 not available from Forge\n"
+	w.d.set(s.ID, dock.Info{Exists: true, ExitCode: 1, StartedAt: time.Now().Unix()})
+	if st := w.wait(t, s.ID, "error"); len(st.LastLines) != 2 || !strings.Contains(st.Reason, "沒有這個遊戲版本") {
+		t.Errorf("%+v", st)
+	}
+}
+
+func TestStats(t *testing.T) {
+	w := setup(t)
+	s := sv("a", "amy", 4096)
+	must(t, w.a.Create(ctx, s))
+	must(t, w.a.Start(ctx, s.ID))
+	w.a.Sample(ctx)
+	if st := w.wait(t, s.ID, "installing"); st.MemUsedMB != 512 || st.CPUPercent != 12.5 {
+		t.Errorf("%+v", st)
+	}
+	must(t, w.a.Stop(ctx, s.ID))
+	if st := w.wait(t, s.ID, "stopped"); st.MemUsedMB != 0 {
+		t.Errorf("關機後用量要歸零 %+v", st)
+	}
+}
+
+func TestPoolRequired(t *testing.T) {
+	if _, err := New(ctx, Config{Root: t.TempDir()}, newDock(), &fakeDisk{}); err == nil {
+		t.Error("沒設總額要拒絕啟動")
+	}
+}
+
+// 走真的 HTTP：agent 不相信送來的東西。
+func TestRevalidates(t *testing.T) {
+	w := setup(t)
+	h := Handler(w.a)
+	w.d.calls = 0
+	good, _ := json.Marshal(sv("a", "amy", 4096))
+	for name, body := range map[string]string{
+		"壞名字":     strings.Replace(string(good), `"amy"`, `"../x"`, 1),
+		"壞版本":     strings.Replace(string(good), "1.20.1", "1.20.1;rm", 1),
+		"壞編號":     strings.Replace(string(good), "aaaaaaaaaaaa", "../../etc", 1),
+		"多的欄位":    strings.Replace(string(good), "{", `{"image":"evil",`, 1),
+		"不是 JSON": "x",
+		"後面還有東西":  string(good) + "{}",
+	} {
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest("POST", "/v1/servers", strings.NewReader(body)))
+		if r.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body)
+		}
+	}
+	for _, p := range []string{"/v1/servers/AAAAAAAAAAAA/start", "/v1/servers/abc/stop", "/v1/servers/..%2f..%2fx/start"} {
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest("POST", p, nil))
+		if r.Code != 400 && r.Code != 404 {
+			t.Errorf("%s: %d", p, r.Code)
+		}
+	}
+	if w.d.calls != 0 {
+		t.Errorf("Docker 被呼叫了 %d 次", w.d.calls)
+	}
+}
+
+// 客戶端和伺服端走一遍真的 unix socket，錯誤種類要傳得過去。
+func TestClientOverSocket(t *testing.T) {
+	w := setup(t)
+	sock := filepath.Join(t.TempDir(), "a.sock")
+	ln, err := Listen(sock)
+	must(t, err)
+	go http.Serve(ln, Handler(w.a))
+	var c agentclient.API = agentclient.New(sock)
+	a, b := sv("a", "one", 4096), sv("b", "two", 4096)
+	must(t, c.Create(ctx, a))
+	must(t, c.Create(ctx, b))
+	must(t, c.Start(ctx, a.ID))
+	if err := c.Start(ctx, b.ID); !errors.Is(err, agentclient.ErrFull) {
+		t.Error(err)
+	}
+	if err := c.Stop(ctx, "ffffffffffff"); !errors.Is(err, agentclient.ErrNotFound) {
+		t.Error(err)
+	}
+	if err := c.Create(ctx, sv("c", "one", 2048)); err == nil || !strings.Contains(err.Error(), "名字") {
+		t.Error("要看得到原因：", err)
+	}
+	if l, err := c.List(ctx); err != nil || len(l) != 2 || l[a.ID].State != "installing" {
+		t.Error(l, err)
+	}
+	if h, err := c.Host(ctx); err != nil || h.UsedMB != 4096 {
+		t.Error(h, err)
+	}
+	if out, err := c.Command(ctx, a.ID, "say hi"); err != nil || out != "收到 say hi" {
+		t.Error(out, err)
+	}
+	w.d.log = "哈囉\n"
+	r, err := c.Logs(ctx, a.ID, 200)
+	must(t, err)
+	if got, _ := io.ReadAll(r); string(got) != "哈囉\n" {
+		t.Errorf("%q", got)
+	}
+	must(t, c.Restart(ctx, a.ID))
+	w.wait(t, a.ID, "installing")
+	must(t, c.Delete(ctx, a.ID))
+	ln.Close()
+	if _, err := agentclient.New(sock).List(ctx); !errors.Is(err, agentclient.ErrDown) {
+		t.Error("連不到時要說得出來：", err)
+	}
+}
