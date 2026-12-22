@@ -1,0 +1,135 @@
+package spec
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func good() Server {
+	return Server{ID: "0123456789ab", Name: "create-amy", Owner: "amy", Kind: "forge", Version: "1.20.1",
+		MemMB: 6144, DiskGB: 15, CPU: 2, Players: []string{"Amy_1"}}
+}
+
+func TestGoodServerPasses(t *testing.T) {
+	if err := good().Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJavaTag(t *testing.T) {
+	for v, want := range map[string]string{"1.7.10": "java8", "1.12.2": "java8", "1.16.5": "java8",
+		"1.17.1": "java17", "1.20.1": "java17", "1.20.4": "java17", "1.20.5": "java21", "1.21.1": "java21", "26.1": "java25"} {
+		if got, err := JavaTag(v); err != nil || got != want {
+			t.Errorf("%s: got %q %v, want %s", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"", "latest", "1.20.1;rm", "../1", "1.20.1\n", "2.0", "1"} {
+		if got, err := JavaTag(v); err == nil {
+			t.Errorf("%q 應該被拒絕，卻得到 %s", v, got)
+		}
+	}
+}
+
+func TestValidateName(t *testing.T) {
+	for n, ok := range map[string]bool{"amy": true, "create-amy": true, "a1b": true, strings.Repeat("a", 20): true,
+		"ab": false, "-amy": false, "amy-": false, "Amy": false, "admin": false, "root": false, "a_b": false, "": false,
+		"amy\n": false, "amy.x": false, strings.Repeat("a", 21): false} {
+		s := good()
+		s.Name = n
+		if err := s.Validate(); (err == nil) != ok {
+			t.Errorf("%q: %v, 預期可用=%v", n, err, ok)
+		}
+	}
+}
+
+func TestValidateID(t *testing.T) {
+	for _, id := range []string{"", "../../etc", "0123456789AB", "0123456789abc", "0123456789a\n"} {
+		s := good()
+		s.ID = id
+		if s.Validate() == nil {
+			t.Errorf("%q 應該被拒絕", id)
+		}
+	}
+}
+
+func TestValidatePack(t *testing.T) {
+	cases := []struct {
+		kind      Kind
+		pack, ver string
+		ok        bool
+	}{
+		{"modrinth", "fabulously-optimized", "1.20.1", true},
+		{"modrinth", "https://modrinth.com/modpack/x", "1.20.1", true},
+		{"modrinth", "", "1.20.1", false},
+		{"modrinth", "https://evil.example/modpack/x", "1.20.1", false},
+		{"modrinth", "http://modrinth.com/modpack/x", "1.20.1", false},
+		{"modrinth", "https://modrinth.com.evil.example/modpack/x", "1.20.1", false},
+		{"modrinth", "a\nb", "1.20.1", false},
+		{"modrinth", "../data/x.mrpack", "1.20.1", false},
+		{"curseforge", "https://www.curseforge.com/minecraft/modpacks/all-the-mods-9", "1.20.1", true},
+		{"curseforge", "https://www.curseforge.com/minecraft/modpacks/all-the-mods-9/files/123456", "1.20.1", true},
+		{"curseforge", "all-the-mods-9", "1.20.1", false},
+		{"curseforge", "https://user@www.curseforge.com/minecraft/modpacks/x", "1.20.1", false},
+		{"curseforge", "https://www.curseforge.com/minecraft/modpacks/x", "1.16.5", false},
+		{"forge", "extra", "1.20.1", false},
+		{"paper", "", "1.20.1", false},
+	}
+	for _, c := range cases {
+		s := good()
+		s.Kind, s.Pack, s.Version = c.kind, c.pack, c.ver
+		if err := s.Validate(); (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+	s := good()
+	s.Kind, s.Pack, s.Version = "curseforge", "https://www.curseforge.com/minecraft/modpacks/x", "1.16.5"
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "1.17") {
+		t.Errorf("要說明 CurseForge 支援的版本，得到 %v", err)
+	}
+}
+
+func TestValidateLimits(t *testing.T) {
+	for name, f := range map[string]func(*Server){
+		"原版 1023 MB": func(s *Server) { s.Kind, s.MemMB = "vanilla", 1023 },
+		"forge 2047": func(s *Server) { s.MemMB = 2047 },
+		"硬碟 4 GB":    func(s *Server) { s.DiskGB = 4 },
+		"0.4 核":      func(s *Server) { s.CPU = 0.4 },
+		"沒有玩家":       func(s *Server) { s.Players = nil },
+		"21 個玩家":     func(s *Server) { s.Players = slices.Repeat([]string{"Amy"}, 21) },
+		"玩家名有逗號":     func(s *Server) { s.Players = []string{"a,b,c"} },
+		"玩家名太短":      func(s *Server) { s.Players = []string{"ab"} },
+		"沒有擁有者":      func(s *Server) { s.Owner = "" },
+	} {
+		s := good()
+		f(&s)
+		if s.Validate() == nil {
+			t.Errorf("%s 應該被拒絕", name)
+		}
+	}
+	s := good()
+	s.Kind, s.MemMB, s.DiskGB, s.CPU = "vanilla", 1024, 5, 0.5
+	if err := s.Validate(); err != nil {
+		t.Errorf("剛好在下限應該可以：%v", err)
+	}
+}
+
+func TestEnv(t *testing.T) {
+	has := func(env []string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !slices.Contains(env, w) {
+				t.Errorf("少了 %s：%v", w, env)
+			}
+		}
+	}
+	s := good()
+	has(s.Env(), "EULA=TRUE", "TYPE=FORGE", "VERSION=1.20.1", "MEMORY=4608M", "ONLINE_MODE=TRUE",
+		"ENABLE_WHITELIST=TRUE", "ENFORCE_WHITELIST=TRUE", "WHITELIST=Amy_1", "OPS=Amy_1")
+	s.Players = []string{"Amy_1", "Bob"}
+	has(s.Env(), "WHITELIST=Amy_1,Bob", "OPS=Amy_1")
+	s.Kind, s.Pack = "modrinth", "fabulously-optimized"
+	has(s.Env(), "TYPE=MODRINTH", "MODRINTH_MODPACK=fabulously-optimized")
+	s.Kind, s.Pack = "curseforge", "https://www.curseforge.com/minecraft/modpacks/x"
+	has(s.Env(), "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL=https://www.curseforge.com/minecraft/modpacks/x")
+}
