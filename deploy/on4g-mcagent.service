@@ -1,0 +1,22 @@
+[Unit]
+Description=on4g Minecraft 主機管理（唯一能操作 Docker 的程式）
+Requires=on4g-mc-firewall.service
+After=on4g-mc-firewall.service docker.service on4g-mc-router.service
+
+[Service]
+# MC_POOL_MB（全部遊戲伺服器最多用多少記憶體）寫在這個檔，沒設就不啟動
+EnvironmentFile=/etc/on4g-mc.env
+ExecStart=/opt/on4g-mc/mcagent
+Group=onmc
+RuntimeDirectory=on4g-mc
+RuntimeDirectoryMode=0750
+Restart=always
+RestartSec=5
+UMask=0027
+# 掛載要讓 Docker 看得到，所以不能用 ProtectSystem 之類會另開掛載空間的選項
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,28 @@
+[Unit]
+Description=on4g Minecraft 依網址分流（mc-router）
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/opt/on4g-mc/mc-router -port 25570 -routes-config /var/lib/on4g-mc/routes/routes.json
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+InaccessiblePaths=-/run/docker.sock -/run/on4g-mc -/etc/on4g-health.env
+MemoryMax=256M
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

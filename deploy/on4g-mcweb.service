@@ -1,0 +1,35 @@
+[Unit]
+Description=mc.on4g.org Minecraft 開服網頁
+After=network-online.target on4g-mcagent.service
+Wants=network-online.target
+
+[Service]
+User=onmc
+Group=onmc
+ExecStart=/opt/on4g-mc/mcweb
+Restart=always
+RestartSec=3
+UMask=0027
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ReadWritePaths=/var/lib/on4g-mc/web /var/lib/on4g-mc/outbox
+InaccessiblePaths=-/etc/on4g-health.env -/run/docker.sock
+MemoryMax=512M
+IPAddressDeny=any
+IPAddressAllow=localhost 192.168.8.1 192.168.8.200
+
+[Install]
+WantedBy=multi-user.target

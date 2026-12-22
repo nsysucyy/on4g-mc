@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""全程實測：假的 SSO＋真的 mcweb、mcagent、mc-router、Docker。
+從網頁 API 申請、核准、同時開三台，再像遊戲一樣用不同網址查狀態。
+在測試機用 root 跑（正式主機不要跑），要先跑過 deploy/install.sh。約 3～6 分鐘。
+"""
+import http.server, json, os, pathlib, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+
+BIN, O = pathlib.Path(__file__).parent.parent / "bin", "/opt/on4g-mc"
+if subprocess.run(["systemctl", "is-active", "-q", "on4g-mcagent"]).returncode == 0:
+    sys.exit("這台有正式服務在跑，不能測")
+SERVERS = [("fab-one", "fabric", "1.20.1"), ("old-forge", "forge", "1.12.2"), ("newest", "vanilla", "26.4.1")]
+d = pathlib.Path(tempfile.mkdtemp(prefix="mce2e-", dir="/var/tmp"))
+d.chmod(0o755)
+for x in ("web", "outbox", "routes"):
+    (d / x).mkdir()
+    subprocess.run(["chown", "onmc:onmc", d / x], check=True)
+(d / "routes/routes.json").write_text('{"mappings":{}}')
+signal.signal(signal.SIGTERM, lambda *_: sys.exit("被中斷"))  # 也要收乾淨
+t0, bad = time.time(), 0
+
+
+def check(ok, what):
+    global bad
+    bad += not ok
+    print(f"{'ok   ' if ok else 'FAIL '} [{time.time() - t0:4.0f} 秒] {what}", flush=True)
+
+
+class SSO(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        u = (self.headers.get("Cookie") or "").removeprefix("on4g_sso=")
+        b = json.dumps({"authenticated": bool(u), "username": u, "name": u, "email": u + "@on4g.org", "role": "admin" if u == "boss" else "user"}).encode()
+        self.send_response(200); self.end_headers(); self.wfile.write(b)
+
+    def log_message(self, *a): pass
+
+
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 18088), SSO).serve_forever, daemon=True).start()
+procs = []
+
+
+def spawn(name, *cmd, **env):
+    procs.append(subprocess.Popen(cmd, env=os.environ | {k: str(v) for k, v in env.items()}, stdout=open(d / f"{name}.log", "w"), stderr=subprocess.STDOUT))
+    return procs[-1]
+
+
+def api(who, path, body=None):
+    r = urllib.request.Request("http://127.0.0.1:18013" + path, None if body is None else json.dumps(body).encode(),
+                               {"Cookie": "on4g_sso=" + who, "Origin": "http://127.0.0.1:18013"})
+    try:
+        return 200, json.load(urllib.request.urlopen(r, timeout=120))
+    except urllib.error.HTTPError as e:
+        return e.code, json.load(e)
+
+
+def varint(n):
+    out = b""
+    while True:
+        out += bytes([n & 127 | (128 if n > 127 else 0)])
+        n >>= 7
+        if not n:
+            return out
+
+
+def ping(host):
+    """跟遊戲的伺服器列表一樣問狀態，回傳 MOTD；沒人接就 None"""
+    def packet(b): return varint(len(b)) + b
+    try:
+        with socket.create_connection(("127.0.0.1", 25570), 5) as s:
+            s.settimeout(5)
+            h = host.encode()
+            s.sendall(packet(b"\0" + varint(763) + varint(len(h)) + h + struct.pack(">H", 25565) + b"\1") + packet(b"\0"))
+            f = s.makefile("rb")
+
+            def read():
+                n = i = 0
+                while True:
+                    b = f.read(1)[0]
+                    n |= (b & 127) << 7 * i
+                    i += 1
+                    if b < 128:
+                        return n
+            read(); read()
+            m = json.loads(f.read(read()))["description"]
+            return m if isinstance(m, str) else m.get("text") or "".join(x.get("text", "") if isinstance(x, dict) else x for x in m.get("extra", []))
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+try:
+    subprocess.run([O + "/firewall.sh"], check=True)
+    router = spawn("router", O + "/mc-router", "-port", "25570", "-routes-config", d / "routes/routes.json")
+    spawn("agent", BIN / "mcagent", MC_ROOT=d / "agent", MC_POOL_MB=10240, MC_ROUTES=d / "routes/routes.json", MC_RELOAD=f"kill -HUP {router.pid}", MC_SOCK=d / "a.sock")
+    time.sleep(2)
+    spawn("web", "setpriv", "--reuid=onmc", "--regid=onmc", "--init-groups", "--no-new-privs", BIN / "mcweb", MC_BIND="127.0.0.1:18013", MC_DB=d / "web/mc.sqlite",
+          MC_OUTBOX=d / "outbox", MC_SOCK=d / "a.sock", MC_ORIGIN="http://127.0.0.1:18013", SSO_ME_URL="http://127.0.0.1:18088/")
+    time.sleep(1.5)
+    check(api("amy", "/api/apply", {"want": "測試", "need": "", "people": 3})[0] == 200, "申請")
+    check(api("boss", "/api/admin/users/amy/approve", {"quota": {"servers": 3, "mem_mb": 9216, "disk_gb": 15, "cpu": 4}})[0] == 200, "核准")
+    ids = {}
+    for name, kind, version in SERVERS:
+        c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": "", "mem_mb": 3072, "disk_gb": 5, "cpu": 1, "players": ["Notch"], "eula": True})
+        check(c == 200 and not r["notice"], f"建立 {name} {r}")
+        ids[name] = r.get("id")
+    left = set(ids)
+    while left and time.time() - t0 < 480:
+        time.sleep(3)
+        for v in api("amy", "/api/servers")[1]["servers"]:
+            if v["name"] in left and v["state"] in ("running", "error"):
+                left.remove(v["name"])
+                check(v["state"] == "running", f"{v['name']} 開好了，記憶體 {v['mem_used_mb']} MB {v['reason']}")
+    check(not left, f"全部開好 {left or ''}")
+    for name in ids:
+        got = ping(name + ".mc.on4g.org")
+        check(got == name, f"{name}.mc.on4g.org 連到 {got}")
+    check(ping("nobody.mc.on4g.org") is None, "沒有的網址連不到任何一台")
+    for name, i in ids.items():
+        c, r = api("amy", f"/api/servers/{i}/command", {"line": "list"})
+        check(c == 200 and "0" in r.get("output", ""), f"{name} 主控台回應：{r}")
+    first, *rest = ids
+    api("amy", f"/api/servers/{ids[first]}/stop", {})
+    for _ in range(30):
+        time.sleep(2)
+        if api("amy", f"/api/servers/{ids[first]}")[1]["state"] == "stopped":
+            break
+    check(api("amy", f"/api/servers/{ids[first]}")[1]["state"] == "stopped" and ping(first + ".mc.on4g.org") is None, "關機後連不到")
+    check(ping(rest[0] + ".mc.on4g.org") == rest[0], "別台不受影響")
+finally:
+    for i in locals().get("ids", {}).values():
+        i and api("amy", f"/api/servers/{i}/delete", {"name": next(n for n, x in ids.items() if x == i)})
+    left = [v for v in (api("amy", "/api/servers")[1].get("servers", []) if procs else [])]
+    check(not left and ping("newest.mc.on4g.org") is None, "刪除後網址失效")
+    for p in reversed(procs):
+        p.terminate(); p.wait(20)
+    print("紀錄在", d)
+print("全部通過" if not bad else f"{bad} 項沒過")
+sys.exit(bool(bad))

@@ -1,0 +1,21 @@
+[Unit]
+Description=寄出 mc.on4g.org 的通知信
+
+[Service]
+Type=oneshot
+# 另一個帳號：網頁程式看不到寄信密碼
+DynamicUser=yes
+SupplementaryGroups=onmc
+EnvironmentFile=/etc/on4g-health.env
+ExecStart=/usr/bin/python3 -I /opt/on4g-mc/mailer.py /var/lib/on4g-mc/outbox
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/on4g-mc/outbox
+InaccessiblePaths=-/run/on4g-mc -/run/docker.sock
+IPAddressDeny=any
+IPAddressAllow=localhost 192.168.8.200
+TimeoutStartSec=120

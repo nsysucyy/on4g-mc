@@ -1,0 +1,14 @@
+[Unit]
+Description=on4g Minecraft 容器的防火牆
+Requires=docker.service
+After=docker.service
+# Docker 重啟後規則要重新套用
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/on4g-mc/firewall.sh
+
+[Install]
+WantedBy=multi-user.target docker.service

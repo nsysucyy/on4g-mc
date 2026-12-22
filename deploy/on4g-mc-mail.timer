@@ -1,0 +1,10 @@
+[Unit]
+Description=每分鐘看有沒有 mc.on4g.org 的信要寄
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
