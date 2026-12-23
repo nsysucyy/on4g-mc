@@ -35,7 +35,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
       await p.evaluate(() => document.fonts.ready);
       const r = await p.evaluate(() => ({
         wide: document.documentElement.scrollWidth - innerWidth,
-        small: [...document.querySelectorAll('button,a.btn,input:not([type=checkbox]):not([type=radio]),select,summary')]
+        small: [...document.querySelectorAll('button,a.btn,input:not([type=checkbox]):not([type=radio]):not(.hide),select,summary')]
           .filter(e => e.offsetParent && e.getBoundingClientRect().height < 43.5).map(e => (e.textContent || e.id || e.type).trim().slice(0, 20)),
         // 用像素字的地方，每個字都要在縮小過的字型裡
         missing: [...document.querySelectorAll('h1,h2,h3,.px,.btn')].filter(e => e.offsetParent)
@@ -138,6 +138,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByRole('tab', { name: '設定' }).click();
     check(await p.getByLabel('一起玩的人').inputValue() === 'Amy_1, Bob', size + '｜設定看得到名單');
     await look(p, '7 設定');
+    check(await p.getByRole('tab', { name: '檔案' }).count() === 0, size + '｜自己開的也看不到檔案');
     const open1 = await open();
     await open1.goto(base + '/#/status/' + name);
     await open1.getByText('2 個人在玩', { exact: true }).waitFor();
@@ -249,6 +250,17 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
       await boss.getByRole('button', { name: '開伺服器' }).click();
       await boss.getByText('安裝中').first().waitFor();
     }
+    await boss.getByRole('tab', { name: '檔案' }).click();
+    await boss.locator('#upload').setInputFiles([{ name: 'journeymap-1.20.1-5.9.18-forge.jar', mimeType: 'application/java-archive', buffer: Buffer.alloc(2400000) }, { name: 'jei.jar', mimeType: 'application/java-archive', buffer: Buffer.alloc(3000) }]);
+    await boss.getByText('傳好了 2 個檔案').waitFor();
+    await look(boss, '20 檔案');
+    await boss.getByRole('button', { name: '刪除 jei.jar' }).click();
+    await look(boss, '21 確認刪除檔案');
+    await boss.getByRole('dialog').getByRole('button', { name: '刪除' }).click();
+    await boss.getByText('刪除了 jei.jar').waitFor();
+    check(await boss.locator('.files .lines > div').count() === 1, size + '｜管理員能增減模組');
+    await boss.getByRole('button', { name: '最上層' }).click();
+    await boss.getByText('server.properties', { exact: true }).waitFor();
     await boss.goto(base + '/#/');
     await boss.locator('.world').nth(1).waitFor();
     check(await boss.getByRole('link', { name: '開一台' }).count() > 0 && await boss.locator('.world').count() >= 2, size + '｜管理員開了兩台還能再開');

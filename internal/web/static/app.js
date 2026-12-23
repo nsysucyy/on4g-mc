@@ -18,10 +18,11 @@ function h(tag, props, ...kids) {
 const gb = mb => +(mb / 1024).toFixed(1) + ' GB';
 const when = t => new Date(t * 1000).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 
-async function api(path, body) {
+const api = (path, body) => send(path, body === undefined ? undefined : JSON.stringify(body));
+async function send(path, body) {
   let r;
   try {
-    r = await fetch('/api' + path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) });
+    r = await fetch('/api' + path, body === undefined ? {} : { method: 'POST', body });
   } catch { throw new Error('網路不通，檢查一下連線再試'); }
   const j = await r.json().catch(() => ({}));
   if (r.ok) return j;
@@ -310,11 +311,14 @@ function serverPage(id) {
     catch (x) { print(x.message, 'err'); }
   } }, line, sendBtn);
   const setBox = h('div', { hidden: true }), conBox = h('div', {}, con, say);
-  const tabs = [['主控台', conBox], ['設定', setBox]].map(([text, box], i, all) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(!i), onclick: e => {
+  const fileBox = me.admin && h('div', { hidden: true });
+  let filesOpen;
+  const tabs = [['主控台', conBox], ['設定', setBox], fileBox && ['檔案', fileBox]].filter(Boolean).map(([text, box], i, all) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(!i), onclick: e => {
     for (const b of e.target.parentNode.children) b.setAttribute('aria-selected', String(b === e.target));
     for (const [, x] of all) x.hidden = x !== box;
+    if (box === fileBox && !filesOpen) { filesOpen = true; files(id, fileBox); }
   } }, text));
-  page.replaceChildren(h('div', { class: 'full on-stone' }, hero, h('div', { class: 'tabs', role: 'tablist' }, tabs), h('div', { class: 'deep' }, conBox, setBox)));
+  page.replaceChildren(h('div', { class: 'full on-stone' }, hero, h('div', { class: 'tabs', role: 'tablist' }, tabs), h('div', { class: 'deep' }, conBox, setBox, fileBox)));
 
   function print(text, cls) {
     const stick = con.scrollHeight - con.scrollTop - con.clientHeight < 40;
@@ -489,8 +493,44 @@ function remove(v) {
   d.showModal();
 }
 
+// 資料夾：只有管理員看得到
+async function files(id, box, dir = 'mods', said = '') {
+  let list;
+  try { list = (await api(`/admin/files/${id}?path=${encodeURIComponent(dir)}`)).files; }
+  catch (e) { if (dir) return files(id, box, '', dir === 'mods' ? '' : e.message); box.replaceChildren(h('p', { class: 'alert' }, e.message)); return; }
+  const at = name => dir ? dir + '/' + name : name, open = d => files(id, box, d), parts = dir ? dir.split('/') : [];
+  const note = h('p', { class: 'hint', role: 'status' }, said || (dir.startsWith('mods') ? '放好或刪掉模組後，重開伺服器才會生效。' : ''));
+  const pick = h('input', { type: 'file', multiple: true, id: 'upload', class: 'hide', onchange: async () => {
+    const all = [...pick.files], bad = [];
+    pick.disabled = true;
+    for (const [i, f] of all.entries()) {
+      note.textContent = `正在上傳 ${f.name}（${i + 1} / ${all.length}）`;
+      try { await send(`/admin/files/${id}?path=${encodeURIComponent(at(f.name))}`, f); } catch (e) { bad.push(`${f.name}：${e.message}`); }
+    }
+    files(id, box, dir, bad.length ? '沒傳成功的：' + bad.join('；') : `傳好了 ${all.length} 個檔案。重開伺服器才會生效。`);
+  } });
+  const row = f => f.dir ? h('div', {}, h('button', { type: 'button', class: 'plain', onclick: () => open(at(f.name)) }, f.name), h('span', { class: 'hint' }, '資料夾'))
+    : h('div', {}, h('span', {}, f.name), h('span', { class: 'row' }, h('span', { class: 'hint' }, f.size < 1e6 ? Math.ceil(f.size / 1000) + ' KB' : size(f.size)),
+      h('button', { type: 'button', class: 'quiet', 'aria-label': '刪除 ' + f.name, onclick: e => sure(`刪除 ${f.name}`, '刪掉就救不回來，要先留一份的話到「設定」打包下載。', () => busy(e.target, async () => {
+        await api(`/admin/files/${id}/delete`, { path: at(f.name) });
+        await files(id, box, dir, `刪除了 ${f.name}。重開伺服器才會生效。`);
+      })) }, '刪除')));
+  box.replaceChildren(h('div', { class: 'files' },
+    h('nav', { class: 'path', 'aria-label': '資料夾位置' }, h('button', { type: 'button', class: 'plain', onclick: () => open('') }, '最上層'),
+      parts.map((p, i) => [h('span', { 'aria-hidden': 'true' }, '/'), h('button', { type: 'button', class: 'plain', onclick: () => open(parts.slice(0, i + 1).join('/')) }, p)])),
+    h('div', { class: 'row' }, h('label', { class: 'btn', for: 'upload' }, '上傳到這裡'), pick), note,
+    list.length ? h('div', { class: 'lines' }, list.map(row)) : h('p', {}, '這裡是空的。'),
+    h('p', { class: 'hint' }, '只有管理員看得到這一頁。一個檔案最多 100 MB。')));
+}
+function sure(title, text, yes) {
+  const d = h('dialog', { onclose: () => d.remove() }, h('div', { class: 'stack' }, h('h2', { class: 'name' }, title), h('p', {}, text),
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'danger', onclick: () => { d.close(); yes(); } }, '刪除'), h('button', { type: 'button', class: 'quiet', onclick: () => d.close() }, '先不要'))));
+  document.body.append(d);
+  d.showModal();
+}
+
 // ---- 管理
-const DID = { bundle: '打包', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
+const DID = { upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };

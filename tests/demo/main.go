@@ -6,10 +6,13 @@ import (
 	"context"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	pathpkg "path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +30,7 @@ type box struct {
 	state   string
 	lines   []string
 	packed  time.Time
+	files   map[string]int64
 }
 
 type fake struct {
@@ -180,6 +184,41 @@ func (f *fake) Command(_ context.Context, id, line string) (string, error) {
 		b.lines = append(b.lines, "[19:53:02] [Server thread/INFO]: 執行 "+line)
 		return nil
 	})
+}
+
+func (f *fake) Files(_ context.Context, id, path string) (l []spec.File, err error) {
+	err = f.with(id, func(b *box) error {
+		if path == "" {
+			l = []spec.File{{Name: "config", Dir: true}, {Name: "mods", Dir: true}, {Name: "world", Dir: true}, {Name: "server.properties", Size: 1204, At: 1766400000}}
+			return nil
+		}
+		l = []spec.File{}
+		for _, n := range slices.Sorted(maps.Keys(b.files)) {
+			if d, name := pathpkg.Split(n); d == path+"/" {
+				l = append(l, spec.File{Name: name, Size: b.files[n], At: time.Now().Unix()})
+			}
+		}
+		return nil
+	})
+	return
+}
+
+func (f *fake) PutFile(_ context.Context, id, path string, in io.Reader) error {
+	n, err := io.Copy(io.Discard, in)
+	if err != nil {
+		return err
+	}
+	return f.with(id, func(b *box) error {
+		if b.files == nil {
+			b.files = map[string]int64{}
+		}
+		b.files[path] = n
+		return nil
+	})
+}
+
+func (f *fake) RemoveFile(_ context.Context, id, path string) error {
+	return f.with(id, func(b *box) error { delete(b.files, path); return nil })
 }
 
 func (f *fake) Bundle(_ context.Context, id string) error {

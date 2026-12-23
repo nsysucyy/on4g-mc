@@ -44,9 +44,10 @@ type Server struct {
 	MemMB   int      `json:"mem_mb"`
 	DiskGB  int      `json:"disk_gb"`
 	CPU     float64  `json:"cpu"`
-	Players []string `json:"players"` // 進白名單；第一個同時是 OP
-	Public  bool     `json:"public"`  // 有不用登入的狀態頁；只有網頁在用
-	Open    bool     `json:"open"`    // 不用白名單，知道網址的人都能進
+	Players []string `json:"players"`           // 進白名單；第一個同時是 OP
+	Public  bool     `json:"public"`            // 有不用登入的狀態頁；只有網頁在用
+	Open    bool     `json:"open"`              // 不用白名單，知道網址的人都能進
+	Removed []string `json:"removed,omitempty"` // 管理員從模組包刪掉的檔案；只有 mcagent 在用
 }
 
 type Status struct {
@@ -65,6 +66,14 @@ type Status struct {
 	CheckMS    int      `json:"check_ms"`
 	CheckedAt  int64    `json:"checked_at"`
 	Bundle     *Bundle  `json:"bundle"` // 打包下載；沒打包過是 null
+}
+
+// File 是資料夾裡的一個東西。
+type File struct {
+	Name string `json:"name"`
+	Dir  bool   `json:"dir"`
+	Size int64  `json:"size"`
+	At   int64  `json:"at"`
 }
 
 // Bundle 是打包下載的進度。
@@ -219,10 +228,10 @@ func (s Server) Env() []string {
 		env = append(env, "OPS="+s.Players[0])
 	}
 	switch s.Kind {
-	case Modrinth:
-		return append(env, "TYPE=MODRINTH", "MODRINTH_MODPACK="+s.Pack)
+	case Modrinth: // IGNORE_MISSING：不然刪掉的模組重開後又會被裝回來
+		return append(env, "TYPE=MODRINTH", "MODRINTH_MODPACK="+s.Pack, "MODRINTH_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"))
 	case CurseForge:
-		return append(env, "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL="+s.Pack)
+		return append(env, "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL="+s.Pack, "CF_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"))
 	}
 	return append(env, "TYPE="+strings.ToUpper(string(s.Kind)))
 }

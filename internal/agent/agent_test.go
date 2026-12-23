@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"on4g-mc/internal/agentclient"
@@ -905,3 +906,107 @@ func TestBundle(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestFiles(t *testing.T) {
+	w := setup(t)
+	data, out := t.TempDir(), t.TempDir()
+	w.k.data = data
+	a := sv("a", "one", 2048)
+	must(t, w.a.Create(ctx, a))
+	b := sv("c", "pack", 2048)
+	b.Kind, b.Pack = "modrinth", "adrenaserver"
+	must(t, os.MkdirAll(filepath.Join(data, "mods"), 0o755))
+	must(t, os.WriteFile(filepath.Join(data, ".rcon-cli.env"), []byte("密碼"), 0o600))
+	must(t, os.WriteFile(filepath.Join(out, "secret"), []byte("主機的檔案"), 0o600))
+	must(t, os.Symlink(out, filepath.Join(data, "跳出去")))
+	must(t, os.Symlink(filepath.Join(out, "secret"), filepath.Join(data, "mods", "link.jar")))
+
+	must(t, w.a.PutFile(a.ID, "mods/a.jar", strings.NewReader("模組")))
+	must(t, w.a.PutFile(a.ID, "mods/a.jar", strings.NewReader("新的"))) // 同名就換掉
+	l, err := w.a.Files(a.ID, "mods")
+	must(t, err)
+	if len(l) != 1 || l[0].Name != "a.jar" || l[0].Size != 6 || l[0].Dir {
+		t.Errorf("%+v", l)
+	}
+	l, _ = w.a.Files(a.ID, "")
+	if len(l) != 1 || l[0].Name != "mods" || !l[0].Dir {
+		t.Errorf("密碼檔和捷徑不列出來：%+v", l)
+	}
+
+	var ue spec.UserError
+	for _, p := range []string{"跳出去/x", ".rcon-cli.env", "mods", "", "沒有/x.jar", "a\x00b"} {
+		if err := w.a.PutFile(a.ID, p, strings.NewReader("x")); err == nil {
+			t.Errorf("不該寫得進 %q", p)
+		}
+		if err := w.a.RemoveFile(a.ID, p); err == nil {
+			t.Errorf("不該刪得掉 %q", p)
+		} else if strings.Contains(err.Error(), data) && errors.As(err, &ue) {
+			t.Error("訊息有主機路徑：", err)
+		}
+	}
+	if err := w.a.PutFile(a.ID, "mods/link.jar", strings.NewReader("x")); err == nil {
+		t.Error("不能寫到捷徑上")
+	}
+	if _, err := w.a.Files(a.ID, "跳出去"); err == nil {
+		t.Error("不能看主機的資料夾")
+	}
+	// 往上走也只會停在自己的資料夾
+	must(t, w.a.PutFile(a.ID, "../../up.txt", strings.NewReader("x")))
+	if _, err := os.Stat(filepath.Join(data, "up.txt")); err != nil {
+		t.Error(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "secret")); string(b) != "主機的檔案" {
+		t.Error("動到主機的檔案了")
+	}
+
+	// 傳到一半斷掉：舊的要還在，不留垃圾
+	if err := w.a.PutFile(a.ID, "mods/a.jar", io.MultiReader(strings.NewReader("壞"), iotest.ErrReader(io.ErrUnexpectedEOF))); err == nil {
+		t.Error("斷線要說失敗")
+	}
+	if err := w.a.PutFile(a.ID, "mods/big.jar", io.LimitReader(zeros{}, maxUpload+1)); err == nil || !strings.Contains(err.Error(), "100 MB") {
+		t.Error(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(data, "mods", "a.jar")); string(b) != "新的" {
+		t.Errorf("%q", b)
+	}
+	must(t, w.a.RemoveFile(a.ID, "mods/a.jar"))
+	if l, _ := w.a.Files(a.ID, "mods"); len(l) != 0 {
+		t.Errorf("%+v", l)
+	}
+	if e, _ := os.ReadDir(filepath.Join(data, "mods")); len(e) != 1 { // 只剩捷徑
+		t.Error(e)
+	}
+	// 模組包裡的刪掉後，重開不能又被裝回來；自己再放一個同名的就照自己的
+	ignored := func() string {
+		t.Helper()
+		for _, e := range w.a.recs[b.ID].Server.Env() {
+			if v, ok := strings.CutPrefix(e, "MODRINTH_IGNORE_MISSING_FILES="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	must(t, w.a.Create(ctx, b))
+	for _, n := range []string{"x.jar", "y.jar"} {
+		must(t, os.WriteFile(filepath.Join(data, "mods", n), nil, 0o644))
+		must(t, w.a.RemoveFile(b.ID, "/mods/"+n))
+	}
+	w.open(t) // 主機程式重開也要記得
+	if got := ignored(); got != "mods/x.jar\nmods/y.jar" || !w.a.recs[b.ID].Stale {
+		t.Errorf("%q %v", got, w.a.recs[b.ID].Stale)
+	}
+	must(t, w.a.PutFile(b.ID, "mods/x.jar", strings.NewReader("x")))
+	if got := ignored(); got != "mods/y.jar" {
+		t.Errorf("%q", got)
+	}
+	if w.a.recs[a.ID].Stale {
+		t.Error("不是模組包的不用重建容器")
+	}
+	if err := w.a.PutFile("bbbbbbbbbbbb", "x", strings.NewReader("")); !errors.Is(err, agentclient.ErrNotFound) {
+		t.Error(err)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) { clear(b); return len(b), nil }

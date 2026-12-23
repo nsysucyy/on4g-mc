@@ -83,6 +83,16 @@ func (f *fakeAPI) List(ctx context.Context) (map[string]spec.Status, error) {
 func (f *fakeAPI) Host(ctx context.Context) (spec.Host, error) {
 	return spec.Host{PoolMB: 12288, UsedMB: 4096, DiskFreeGB: 90}, f.do(ctx, "host", "")
 }
+func (f *fakeAPI) Files(ctx context.Context, id, path string) ([]spec.File, error) {
+	return []spec.File{{Name: "a.jar", Size: 3}}, f.do(ctx, "files "+path, id)
+}
+func (f *fakeAPI) PutFile(ctx context.Context, id, path string, in io.Reader) error {
+	b, err := io.ReadAll(in)
+	return errors.Join(err, f.do(ctx, "put "+path+" "+string(b), id))
+}
+func (f *fakeAPI) RemoveFile(ctx context.Context, id, path string) error {
+	return f.do(ctx, "unfile "+path, id)
+}
 func (f *fakeAPI) Bundle(ctx context.Context, id string) error { return f.do(ctx, "bundle", id) }
 func (f *fakeAPI) Download(ctx context.Context, id, method string, h http.Header) (*http.Response, error) {
 	if err := f.do(ctx, "download", id); err != nil {
@@ -928,5 +938,39 @@ func TestBundle(t *testing.T) {
 	s.api.mu.Unlock()
 	if b, _ := s.ok("amy", "GET", "/api/servers/"+id, "")["bundle"].(map[string]any); b["state"] != "ready" || b["size"] != 10.0 {
 		t.Error(b)
+	}
+}
+
+// 資料夾只有管理員能動，自己開的也不行。
+func TestFiles(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	p := "/api/admin/files/" + id
+	n := len(s.api.seen())
+	for who, want := range map[string]int{"amy": 403, "bob": 403, "": 401} {
+		for _, r := range [][3]string{{"GET", p + "?path=mods", ""}, {"POST", p + "?path=mods/a.jar", "abc"}, {"POST", p + "/delete", `{"path":"mods/a.jar"}`}} {
+			if c, _ := s.call(who, r[0], r[1], r[2]); c != want {
+				t.Errorf("%s %s %s：%d", who, r[0], r[1], c)
+			}
+		}
+	}
+	if got := s.api.seen()[n:]; len(got) != 0 {
+		t.Error("不該碰到主機：", got)
+	}
+	if l := s.ok("boss", "GET", p+"?path=mods", "")["files"].([]any); len(l) != 1 {
+		t.Error(l)
+	}
+	s.ok("boss", "POST", p+"?path=mods/a%20b.jar", "abc")
+	s.ok("boss", "POST", p+"/delete", `{"path":"mods/a.jar"}`)
+	if got, want := s.api.seen()[n:], []string{"files mods " + id, "put mods/a b.jar abc " + id, "unfile mods/a.jar " + id}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	l, _ := s.db.AuditList(2)
+	if l[0].Action != "unfile" || l[1].Action != "upload" || l[1].Detail != "mods/a b.jar" {
+		t.Errorf("%+v", l)
+	}
+	if c, _ := s.call("boss", "GET", "/api/admin/files/ffffffffffff", ""); c != 404 {
+		t.Error(c)
 	}
 }

@@ -141,6 +141,16 @@ func Handler(a *Agent) http.Handler {
 		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, at.UnixNano()))
 		http.ServeContent(w, r, "server.zip", at, &file{f, r.Context()})
 	})
+	each("GET /v1/servers/{id}/files", func(w http.ResponseWriter, r *http.Request, id string) {
+		l, err := a.Files(id, r.FormValue("path"))
+		reply(w, l, err)
+	})
+	each("PUT /v1/servers/{id}/files", func(w http.ResponseWriter, r *http.Request, id string) {
+		reply(w, ok, a.PutFile(id, r.URL.Query().Get("path"), r.Body))
+	})
+	each("DELETE /v1/servers/{id}/files", func(w http.ResponseWriter, r *http.Request, id string) {
+		reply(w, ok, a.RemoveFile(id, r.URL.Query().Get("path")))
+	})
 	each("GET /v1/servers/{id}/logs", func(w http.ResponseWriter, r *http.Request, id string) {
 		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
 		body, err := a.Logs(r.Context(), id, tail)

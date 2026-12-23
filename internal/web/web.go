@@ -98,6 +98,10 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 	s.mux.HandleFunc("POST /api/servers/{id}/bundle", s.server(true, s.bundle))
 	s.mux.HandleFunc("GET /api/servers/{id}/bundle", s.server(false, s.download))
 	s.mux.HandleFunc("GET /api/servers/{id}/console", s.server(true, s.console))
+	// 資料夾只有管理員能動，伺服器主人自己也不行
+	s.mux.HandleFunc("GET /api/admin/files/{id}", s.admin(s.files))
+	s.mux.HandleFunc("POST /api/admin/files/{id}", s.admin(s.putFile))
+	s.mux.HandleFunc("POST /api/admin/files/{id}/delete", s.admin(s.removeFile))
 	s.mux.HandleFunc("GET /api/admin/overview", s.admin(s.overview))
 	s.mux.HandleFunc("POST /api/admin/auto", s.admin(s.setAuto))
 	s.mux.HandleFunc("POST /api/admin/users/{user}/{action}", s.admin(s.decide))

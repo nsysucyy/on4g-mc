@@ -118,6 +118,29 @@ def bundle(name, running):
         check("already" in r.lower(), f"{name} 打包完有恢復寫入：{r}")
 
 
+def files(name):
+    """管理員增減模組：重開後自己加的還在、從模組包刪掉的不會回來；主人自己不能動"""
+    p = f"/api/admin/files/{ids[name]}"
+    def mods(): return {f["name"]: f["size"] for f in api("boss", p + "?path=mods")[1]["files"]}
+    def put(who):
+        r = urllib.request.Request(f"http://127.0.0.1:18113{p}?path=mods/my-own.txt", b"abc", {"Cookie": "on4g_sso=" + who, "Origin": "http://127.0.0.1:18113"})
+        try:
+            return urllib.request.urlopen(r, timeout=60).status
+        except urllib.error.HTTPError as e:
+            return e.code
+    check(put("amy") == 403 and api("amy", p + "?path=mods")[0] == 403, f"{name} 主人自己不能動資料夾")
+    had = mods()
+    gone = min((n for n in had if n.endswith(".jar")), key=had.get)
+    check(put("boss") == 200 and api("boss", p + "/delete", {"path": "mods/" + gone})[0] == 200, f"{name} 管理員加一個、刪一個（{gone}）")
+    api("amy", f"/api/servers/{ids[name]}/restart", {})
+    t = time.time()
+    time.sleep(5)
+    while (state := api("amy", f"/api/servers/{ids[name]}")[1]["state"]) not in ("running", "error") and time.time() - t < 400:
+        time.sleep(3)
+    now = mods()
+    check(gone not in now and "my-own.txt" in now and set(had) - {gone} <= set(now), f"{name} 重開後刪掉的沒回來、加的還在（{state}，{time.time() - t:.0f} 秒，{len(had)} → {len(now)} 個）")
+
+
 def whitelist():
     """白名單可以關掉、再打開、換人，重開後都還在"""
     def prop(name):
@@ -188,7 +211,12 @@ try:
                 break
             time.sleep(3)
         check(c == 200 and r["state"] == "running" and (r["online"], r["max"]) == (0, 20) and r["hours"][-1]["up"] and r["check"] == "ok" and r["days"][-1]["rx"] > 1e6 and r["days"][-1]["tests"] >= 1, f"狀態頁 {name} 測試 {r.get('check')} {r.get('check_ms')} ms、收進 {r['days'][-1]['rx'] // 1000000} MB {r.get('state')} {r.get('online')}/{r.get('max')}")
-    bundle("mid", True)
+    if PACKS:
+        for n in ids:
+            files(n)
+        bundle("modrinth", True)
+    else:
+        bundle("mid", True)
     idle = [socket.create_connection(("127.0.0.1", 25570)) for _ in range(12)]  # 有人掃 port
     t = time.time()
     check(ping(name + ".mc.onlte.com") == name and time.time() - t < 2, f"旁邊有 12 個閒置連線，照樣馬上連到（{time.time() - t:.1f} 秒）")

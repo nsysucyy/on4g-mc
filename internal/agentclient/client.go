@@ -25,6 +25,9 @@ type API interface {
 	Host(ctx context.Context) (spec.Host, error)
 	Logs(ctx context.Context, id string, tail int) (io.ReadCloser, error) // 會一直跟著新的輸出
 	Command(ctx context.Context, id, line string) (string, error)
+	Files(ctx context.Context, id, path string) ([]spec.File, error)
+	PutFile(ctx context.Context, id, path string, in io.Reader) error
+	RemoveFile(ctx context.Context, id, path string) error
 	Bundle(ctx context.Context, id string) error // 開始打包就回來，進度看 Status.Bundle
 	// Download 拿打包好的檔案，h 是要一起帶過去的標頭（Range 等）。用完要關 Body。
 	Download(ctx context.Context, id, method string, h http.Header) (*http.Response, error)
@@ -58,7 +61,9 @@ func (c *Client) do(ctx context.Context, method, path string, in any) (*http.Res
 
 func (c *Client) send(ctx context.Context, method, path string, in any, h http.Header) (*http.Response, error) {
 	var body io.Reader
-	if in != nil {
+	if r, ok := in.(io.Reader); ok {
+		body = r
+	} else if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
 			return nil, err
@@ -151,4 +156,19 @@ func (c *Client) Bundle(ctx context.Context, id string) error {
 
 func (c *Client) Download(ctx context.Context, id, method string, h http.Header) (*http.Response, error) {
 	return c.send(ctx, method, one(id, "/bundle"), nil, h)
+}
+
+func files(id, path string) string { return one(id, "/files?path="+url.QueryEscape(path)) }
+
+func (c *Client) Files(ctx context.Context, id, path string) (out []spec.File, err error) {
+	err = c.call(ctx, "GET", files(id, path), nil, &out)
+	return
+}
+
+func (c *Client) PutFile(ctx context.Context, id, path string, in io.Reader) error {
+	return c.call(ctx, "PUT", files(id, path), in, nil)
+}
+
+func (c *Client) RemoveFile(ctx context.Context, id, path string) error {
+	return c.call(ctx, "DELETE", files(id, path), nil, nil)
 }
