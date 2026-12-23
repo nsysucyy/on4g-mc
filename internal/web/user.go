@@ -24,17 +24,16 @@ func (s *Web) me(w http.ResponseWriter, r *http.Request) {
 	if err == nil && m.Username != "" {
 		used, err = s.db.Used(m.Username)
 	}
+	limit := store.Quota{}
+	if err == nil {
+		limit, err = s.db.Allowed(m.User)
+	}
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	out := map[string]any{"username": m.Username, "name": m.Name, "admin": m.Admin, "status": m.Status,
-		"reason": m.Reason, "quota": m.Quota, "used": used, "login_url": s.loginURL()}
-	if m.Status == "none" { // 讓申請的人知道多少會直接通過
-		if a, err := s.db.Auto(); err == nil && a.On {
-			out["auto"] = a.Quota
-		}
-	}
+		"reason": m.Reason, "quota": limit, "used": used, "login_url": s.loginURL()}
 	s.json(w, 200, out)
 }
 
@@ -46,7 +45,6 @@ func (s *Web) apply(w http.ResponseWriter, r *http.Request, m me) {
 	}
 	err := decode(w, r, &in)
 	in.Want = strings.TrimSpace(in.Want)
-	auto := false
 	switch {
 	case err != nil:
 	case in.Want == "" || utf8.RuneCountInString(in.Want) > 500:
@@ -54,17 +52,14 @@ func (s *Web) apply(w http.ResponseWriter, r *http.Request, m me) {
 	case in.People < 1 || in.People > 50:
 		err = spec.Say("人數請填 1 到 50")
 	default:
-		auto, err = s.db.Apply(m.Username, in.Want, in.People, in.Ask)
+		err = s.db.Apply(m.Username, in.Want, in.People, in.Ask)
 	}
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	s.audit(m.Username, "apply", m.Username, in.Ask.String())
-	if auto {
-		s.audit("系統", "auto", m.Username, in.Ask.String())
-	}
-	s.mailApplied(m.Username, in.Want, in.People, in.Ask, auto)
+	s.mailApplied(m.Username, in.Want, in.People, in.Ask)
 	s.json(w, 200, map[string]bool{"ok": true})
 }
 

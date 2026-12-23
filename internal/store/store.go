@@ -15,30 +15,29 @@ import (
 )
 
 var (
-	ErrQuota       = errors.New("超過你的額度")
-	ErrNameTaken   = errors.New("這個名字有人用了")
-	ErrNotApproved = errors.New("你的帳號還不能開伺服器")
-	ErrNotFound    = errors.New("找不到")
-	ErrState       = errors.New("目前的狀態不能這樣做")
+	ErrQuota     = errors.New("你的伺服器加起來會超過額度，可以申請更多")
+	ErrNameTaken = errors.New("這個名字有人用了")
+	ErrSuspended = errors.New("帳號停權中，不能操作")
+	ErrNotFound  = errors.New("找不到")
+	ErrState     = errors.New("目前的狀態不能這樣做")
 )
 
-type Quota struct {
-	Servers int     `json:"servers"`
-	MemMB   int     `json:"mem_mb"`
-	DiskGB  int     `json:"disk_gb"`
-	CPU     float64 `json:"cpu"`
+type Quota struct { // 全部伺服器加起來
+	MemMB  int     `json:"mem_mb"`
+	DiskGB int     `json:"disk_gb"`
+	CPU    float64 `json:"cpu"`
 }
 
 type User struct {
 	Username  string `json:"username"`
 	Name      string `json:"name"`
 	Email     string `json:"-"`
-	Status    string `json:"status"` // none pending approved denied suspended
+	Status    string `json:"status"` // none（只用免申請額度）pending approved denied suspended
 	Reason    string `json:"reason"`
 	Want      string `json:"want"`
 	Ask       Quota  `json:"ask"` // 申請時想要的資源
 	People    int    `json:"people"`
-	Quota     Quota  `json:"quota"`
+	Quota     Quota  `json:"quota"` // 管理員核准的；實際能用多少看 Allowed
 	AppliedAt int64  `json:"applied_at"`
 	DecidedAt int64  `json:"decided_at"`
 	DecidedBy string `json:"decided_by"`
@@ -119,8 +118,8 @@ const userCols = `username,name,email,status,reason,want,people,q_servers,q_mem,
 
 func scanUser(r interface{ Scan(...any) error }) (u User, err error) {
 	err = r.Scan(&u.Username, &u.Name, &u.Email, &u.Status, &u.Reason, &u.Want, &u.People,
-		&u.Quota.Servers, &u.Quota.MemMB, &u.Quota.DiskGB, &u.Quota.CPU,
-		&u.Ask.Servers, &u.Ask.MemMB, &u.Ask.DiskGB, &u.Ask.CPU, &u.AppliedAt, &u.DecidedAt, &u.DecidedBy)
+		new(int), &u.Quota.MemMB, &u.Quota.DiskGB, &u.Quota.CPU,
+		new(int), &u.Ask.MemMB, &u.Ask.DiskGB, &u.Ask.CPU, &u.AppliedAt, &u.DecidedAt, &u.DecidedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -169,7 +168,7 @@ func (s *Store) Auto() (Auto, error) { return readAuto(s.db) }
 func readAuto(q interface {
 	QueryRow(string, ...any) *sql.Row
 }) (Auto, error) {
-	a := Auto{Quota: Quota{Servers: 1, MemMB: 6144, DiskGB: 10, CPU: 2}} // 還沒設過：關著，先填中型模組包夠用的大小
+	a := Auto{On: true, Quota: Quota{MemMB: 6144, DiskGB: 10, CPU: 2}} // 還沒設過：剛好夠一台中型模組包
 	var v string
 	err := q.QueryRow(`SELECT value FROM settings WHERE key='auto'`).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -195,58 +194,59 @@ func (s *Store) SetAuto(a Auto) error {
 }
 
 func (q Quota) check() error {
-	if q.Servers < 1 || q.MemMB < 1024 || q.DiskGB < 5 || !(q.CPU >= 0.5) {
-		return spec.Say("至少要 1 台、1 GB 記憶體、5 GB 硬碟、0.5 核")
+	if q.MemMB < 1024 || q.DiskGB < 5 || !(q.CPU >= 0.5) {
+		return spec.Say("至少要 1 GB 記憶體、5 GB 硬碟、0.5 核")
 	}
-	if q.Servers > 50 || q.MemMB > 1<<20 || q.DiskGB > 10000 || q.CPU > 256 {
+	if q.MemMB > 1<<20 || q.DiskGB > 10000 || q.CPU > 256 {
 		return spec.Say("數字太大了")
 	}
 	return nil
 }
 
 func (q Quota) within(max Quota) bool {
-	return q.Servers <= max.Servers && q.MemMB <= max.MemMB && q.DiskGB <= max.DiskGB && q.CPU <= max.CPU
+	return q.MemMB <= max.MemMB && q.DiskGB <= max.DiskGB && q.CPU <= max.CPU
 }
 
 func (q Quota) String() string {
-	return fmt.Sprintf("%d 台、記憶體 %.4g GB、硬碟 %d GB、%g 核", q.Servers, float64(q.MemMB)/1024, q.DiskGB, q.CPU)
+	return fmt.Sprintf("記憶體 %.4g GB、硬碟 %d GB、%g 核", float64(q.MemMB)/1024, q.DiskGB, q.CPU)
 }
 
-// Apply 送出申請。auto 是直接通過了；被退回過的人一律要人來審。
-func (s *Store) Apply(username, want string, people int, ask Quota) (auto bool, err error) {
+// allowed 是這個人全部伺服器加起來最多能用多少：核准的額度和免申請額度，每一項取大的。
+func allowed(u User, free Auto) Quota {
+	q := u.Quota
+	if free.On {
+		q = Quota{max(q.MemMB, free.Quota.MemMB), max(q.DiskGB, free.Quota.DiskGB), max(q.CPU, free.Quota.CPU)}
+	}
+	if u.Status == "suspended" {
+		return Quota{}
+	}
+	return q
+}
+
+func (s *Store) Allowed(u User) (Quota, error) {
+	a, err := s.Auto()
+	return allowed(u, a), err
+}
+
+// Apply 申請更多額度。審核中和沒通過都照樣用原本的。
+func (s *Store) Apply(username, want string, people int, ask Quota) error {
 	if err := ask.check(); err != nil {
-		return false, err
+		return err
 	}
-	tx, err := s.db.Begin()
+	u, err := s.User(username)
 	if err != nil {
-		return false, err
+		return err
 	}
-	defer tx.Rollback()
-	u, err := scanUser(tx.QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`, username))
+	now, err := s.Allowed(u)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if u.Status != "none" && u.Status != "denied" {
-		return false, ErrState
+	if u.Status != "pending" && u.Status != "suspended" && ask.within(now) {
+		return spec.Say("這個大小不用申請，直接開就可以")
 	}
-	limit, err := readAuto(tx)
-	if err != nil {
-		return false, err
-	}
-	now := time.Now().Unix()
-	if _, err := tx.Exec(`UPDATE users SET status='pending', reason='', want=?, people=?, applied_at=?,
-		a_servers=?, a_mem=?, a_disk=?, a_cpu=? WHERE username=?`,
-		want, people, now, ask.Servers, ask.MemMB, ask.DiskGB, ask.CPU, username); err != nil {
-		return false, err
-	}
-	auto = limit.On && u.Status == "none" && ask.within(limit.Quota)
-	if auto {
-		if _, err := tx.Exec(`UPDATE users SET status='approved', q_servers=a_servers, q_mem=a_mem, q_disk=a_disk, q_cpu=a_cpu,
-			decided_at=?, decided_by='自動核准' WHERE username=?`, now, username); err != nil {
-			return false, err
-		}
-	}
-	return auto, tx.Commit()
+	return changed(s.db.Exec(`UPDATE users SET status='pending', reason='', want=?, people=?, applied_at=?,
+		a_mem=?, a_disk=?, a_cpu=? WHERE username=? AND status IN ('none','denied','approved')`,
+		want, people, time.Now().Unix(), ask.MemMB, ask.DiskGB, ask.CPU, username))
 }
 
 func changed(r sql.Result, err error) error {
@@ -265,41 +265,41 @@ func (s *Store) Decide(admin, username, action, reason string, q Quota) error {
 	if _, err := s.User(username); err != nil {
 		return err
 	}
-	set := func(from, to string) error {
-		return changed(s.db.Exec(`UPDATE users SET status=?, reason=?, decided_at=?, decided_by=?
-			WHERE username=? AND status=?`, to, reason, time.Now().Unix(), admin, username, from))
-	}
+	now := time.Now().Unix()
 	switch action {
 	case "approve", "quota":
 		if err := q.check(); err != nil {
 			return err
 		}
-		from, to := "pending", "approved"
+		from := "status='pending'"
 		if action == "quota" {
-			from = "approved"
+			from = "status IN ('none','denied','approved')"
 		}
-		return changed(s.db.Exec(`UPDATE users SET status=?, reason='', q_servers=?, q_mem=?, q_disk=?, q_cpu=?,
-			decided_at=?, decided_by=? WHERE username=? AND status=?`,
-			to, q.Servers, q.MemMB, q.DiskGB, q.CPU, time.Now().Unix(), admin, username, from))
+		return changed(s.db.Exec(`UPDATE users SET status='approved', reason='', q_mem=?, q_disk=?, q_cpu=?,
+			decided_at=?, decided_by=? WHERE username=? AND `+from,
+			q.MemMB, q.DiskGB, q.CPU, now, admin, username))
 	case "deny", "suspend":
 		if reason == "" {
 			return spec.Say("請寫原因，對方會看到")
 		}
-		if action == "deny" {
-			return set("pending", "denied")
+		to, from := "denied", "status='pending'"
+		if action == "suspend" {
+			to, from = "suspended", "status<>'suspended'"
 		}
-		return set("approved", "suspended")
+		return changed(s.db.Exec(`UPDATE users SET status=?, reason=?, decided_at=?, decided_by=?
+			WHERE username=? AND `+from, to, reason, now, admin, username))
 	case "resume":
-		return set("suspended", "approved")
+		return changed(s.db.Exec(`UPDATE users SET status=CASE WHEN q_mem>0 THEN 'approved' ELSE 'none' END, reason='',
+			decided_at=?, decided_by=? WHERE username=? AND status='suspended'`, now, admin, username))
 	}
 	return spec.Say("不認得的操作")
 }
 
-const usedSQL = `SELECT COUNT(*), COALESCE(SUM(mem),0), COALESCE(SUM(disk),0), COALESCE(SUM(cpu),0)
+const usedSQL = `SELECT COALESCE(SUM(mem),0), COALESCE(SUM(disk),0), COALESCE(SUM(cpu),0)
 	FROM servers WHERE owner=? AND deleted_at IS NULL`
 
 func (s *Store) Used(username string) (q Quota, err error) {
-	err = s.db.QueryRow(usedSQL, username).Scan(&q.Servers, &q.MemMB, &q.DiskGB, &q.CPU)
+	err = s.db.QueryRow(usedSQL, username).Scan(&q.MemMB, &q.DiskGB, &q.CPU)
 	return
 }
 
@@ -314,19 +314,24 @@ func (s *Store) create(sv spec.Server, limited bool) error {
 	}
 	defer tx.Rollback()
 	u, err := scanUser(tx.QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`, sv.Owner))
-	if errors.Is(err, ErrNotFound) || err == nil && u.Status != "approved" {
-		return ErrNotApproved
+	if errors.Is(err, ErrNotFound) || err == nil && u.Status == "suspended" {
+		return ErrSuspended
 	}
 	if err != nil {
 		return err
 	}
+	free, err := readAuto(tx)
+	if err != nil {
+		return err
+	}
 	var used Quota
-	if err := tx.QueryRow(usedSQL, sv.Owner).Scan(&used.Servers, &used.MemMB, &used.DiskGB, &used.CPU); err != nil {
+	limit := allowed(u, free)
+	if err := tx.QueryRow(usedSQL, sv.Owner).Scan(&used.MemMB, &used.DiskGB, &used.CPU); err != nil {
 		return err
 	}
 	const eps = 1e-9 // 0.1 這類小數加起來會有誤差
-	if limited && (used.Servers+1 > u.Quota.Servers || used.MemMB+sv.MemMB > u.Quota.MemMB ||
-		used.DiskGB+sv.DiskGB > u.Quota.DiskGB || used.CPU+sv.CPU > u.Quota.CPU+eps) {
+	if limited && (used.MemMB+sv.MemMB > limit.MemMB ||
+		used.DiskGB+sv.DiskGB > limit.DiskGB || used.CPU+sv.CPU > limit.CPU+eps) {
 		return ErrQuota
 	}
 	var taken int

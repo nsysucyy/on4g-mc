@@ -32,17 +32,17 @@ func must(t *testing.T, err error) {
 
 func approved(t *testing.T, s *Store, u string, q Quota) {
 	t.Helper()
+	must(t, s.SetAuto(Auto{Quota: small}))
 	_, err := s.Touch(u, u, u+"@example.org")
 	must(t, err)
 	must(t, apply(s, u, "想玩", 3))
 	must(t, s.Decide("boss", u, "approve", "", q))
 }
 
-var small = Quota{Servers: 1, MemMB: 4096, DiskGB: 10, CPU: 2}
+var small = Quota{MemMB: 4096, DiskGB: 10, CPU: 2}
 
 func apply(s *Store, u, want string, people int) error {
-	_, err := s.Apply(u, want, people, small)
-	return err
+	return s.Apply(u, want, people, small)
 }
 
 func server(i int, owner, name string, mem int) spec.Server {
@@ -50,10 +50,11 @@ func server(i int, owner, name string, mem int) spec.Server {
 		MemMB: mem, DiskGB: 5, CPU: 0.5, Players: []string{"Amy_1", "Bob"}}
 }
 
-var wide = Quota{Servers: 2, MemMB: 6144, DiskGB: 15, CPU: 2}
+var wide = Quota{MemMB: 6144, DiskGB: 15, CPU: 2}
 
 func TestApplyFlow(t *testing.T) {
 	s := open(t)
+	must(t, s.SetAuto(Auto{Quota: small}))
 	u, err := s.Touch("amy", "Amy", "amy@example.org")
 	must(t, err)
 	if u.Status != "none" {
@@ -109,25 +110,79 @@ func TestUsersFilter(t *testing.T) {
 	}
 }
 
-func TestCreateNeedsApproval(t *testing.T) {
+// 每個人有一份免申請額度，加起來沒超過就能一直開；超過才要申請。
+func TestFreeQuota(t *testing.T) {
 	s := open(t)
-	check := func(when string) {
+	free := Quota{MemMB: 6144, DiskGB: 40, CPU: 4}
+	set := func(on bool) { t.Helper(); must(t, s.SetAuto(Auto{On: on, Quota: free})) }
+	no := func(when string, sv spec.Server, want error) {
 		t.Helper()
-		if err := s.CreateServer(server(1, "amy", "amy", 2048)); !errors.Is(err, ErrNotApproved) {
+		if err := s.CreateServer(sv); !errors.Is(err, want) {
 			t.Errorf("%s：%v", when, err)
 		}
 	}
-	check("不存在")
+	allow := func(want Quota) {
+		t.Helper()
+		u, err := s.User("amy")
+		must(t, err)
+		if q, err := s.Allowed(u); err != nil || q != want {
+			t.Errorf("%s 的額度 %v %v", u.Status, q, err)
+		}
+	}
+	if a, err := s.Auto(); err != nil || !a.On || a.Quota != (Quota{MemMB: 6144, DiskGB: 10, CPU: 2}) {
+		t.Error("還沒設過的時候：", a, err)
+	}
+	set(true)
+	no("沒登入過", server(1, "amy", "one", 1024), ErrSuspended)
 	s.Touch("amy", "", "")
-	check("none")
-	must(t, apply(s, "amy", "x", 1))
-	check("pending")
-	must(t, s.Decide("b", "amy", "deny", "no", Quota{}))
-	check("denied")
-	must(t, apply(s, "amy", "x", 1))
-	must(t, s.Decide("b", "amy", "approve", "", wide))
+	for i := range 4 { // 不數台數，只看加起來
+		must(t, s.CreateServer(server(i+1, "amy", fmt.Sprint("srv-", i), 1536)))
+	}
+	no("加起來超過", server(5, "amy", "five", 1), ErrQuota)
+
+	if err := s.Apply("amy", "x", 1, free); err == nil {
+		t.Error("本來就有的大小不用申請")
+	}
+	more := Quota{MemMB: 8192, DiskGB: 40, CPU: 2}
+	must(t, s.Apply("amy", "x", 1, more)) // 有一項比較大就可以申請
+	allow(free)                           // 審核中照樣能用原本的
+	must(t, s.Decide("b", "amy", "deny", "先不要", Quota{}))
+	allow(free)
+	must(t, s.Apply("amy", "x", 1, more))
+	must(t, s.Decide("b", "amy", "approve", "", more))
+	allow(Quota{MemMB: 8192, DiskGB: 40, CPU: 4}) // 每一項取大的
+	must(t, s.CreateServer(server(5, "amy", "five", 2048)))
+	no("核准的也用完", server(6, "amy", "six", 1), ErrQuota)
+
+	must(t, s.Apply("amy", "x", 1, Quota{MemMB: 12288, DiskGB: 40, CPU: 2})) // 核准過還可以再申請
+	allow(Quota{MemMB: 8192, DiskGB: 40, CPU: 4})
+	must(t, s.Decide("b", "amy", "deny", "太大", Quota{}))
+	allow(Quota{MemMB: 8192, DiskGB: 40, CPU: 4})
+
 	must(t, s.Decide("b", "amy", "suspend", "x", Quota{}))
-	check("suspended")
+	allow(Quota{})
+	no("停權", server(7, "amy", "seven", 1), ErrSuspended)
+	must(t, s.Decide("b", "amy", "resume", "", Quota{}))
+	if u, _ := s.User("amy"); u.Status != "approved" {
+		t.Error("恢復後要記得核准過：", u.Status)
+	}
+
+	s.Touch("bob", "", "")
+	must(t, s.Decide("b", "bob", "suspend", "x", Quota{})) // 沒申請過的人也能停權
+	must(t, s.Decide("b", "bob", "resume", "", Quota{}))
+	if u, _ := s.User("bob"); u.Status != "none" {
+		t.Error(u.Status)
+	}
+	must(t, s.Decide("b", "bob", "quota", "", more)) // 也能直接給額度
+	if u, _ := s.User("bob"); u.Status != "approved" || u.Quota != more {
+		t.Errorf("%+v", u)
+	}
+
+	set(false)
+	allow(more)
+	s.Touch("eve", "", "")
+	no("沒有免申請額度", server(8, "eve", "eight", 1024), ErrQuota)
+	must(t, s.Apply("eve", "x", 1, Quota{MemMB: 2048, DiskGB: 5, CPU: 1}))
 }
 
 func TestQuota(t *testing.T) {
@@ -149,17 +204,17 @@ func TestQuota(t *testing.T) {
 	}
 	must(t, s.CreateServer(server(2, "amy", "two", 2048)))
 	if err := s.CreateServer(server(3, "amy", "three", 1)); !errors.Is(err, ErrQuota) {
-		t.Errorf("超過台數：%v", err)
+		t.Errorf("全部用完：%v", err)
 	}
 	used, _ := s.Used("amy")
-	if used != (Quota{Servers: 2, MemMB: 6144, DiskGB: 10, CPU: 1}) {
+	if used != (Quota{MemMB: 6144, DiskGB: 10, CPU: 1}) {
 		t.Errorf("%+v", used)
 	}
 }
 
 func TestConcurrentCreate(t *testing.T) {
 	s := open(t)
-	approved(t, s, "amy", Quota{Servers: 1, MemMB: 60000, DiskGB: 500, CPU: 50})
+	approved(t, s, "amy", Quota{MemMB: 3000, DiskGB: 500, CPU: 50})
 	var wg sync.WaitGroup
 	errs := make([]error, 20)
 	for i := range errs {
@@ -199,7 +254,7 @@ func TestLowerQuotaKeepsServers(t *testing.T) {
 	approved(t, s, "amy", wide)
 	want := server(1, "amy", "one", 4096)
 	must(t, s.CreateServer(want))
-	must(t, s.Decide("b", "amy", "quota", "", Quota{Servers: 2, MemMB: 2048, DiskGB: 15, CPU: 2}))
+	must(t, s.Decide("b", "amy", "quota", "", Quota{MemMB: 2048, DiskGB: 15, CPU: 2}))
 	list, err := s.Servers("amy")
 	must(t, err)
 	if len(list) != 1 || fmt.Sprint(list[0]) != fmt.Sprint(want) {
@@ -218,9 +273,10 @@ func TestLowerQuotaKeepsServers(t *testing.T) {
 
 func TestBadQuota(t *testing.T) {
 	s := open(t)
+	must(t, s.SetAuto(Auto{Quota: small}))
 	s.Touch("amy", "", "")
 	must(t, apply(s, "amy", "x", 1))
-	if err := s.Decide("b", "amy", "approve", "", Quota{Servers: -1, MemMB: 1, DiskGB: 1, CPU: 1}); err == nil {
+	if err := s.Decide("b", "amy", "approve", "", Quota{MemMB: 1, DiskGB: 1, CPU: 1}); err == nil {
 		t.Error("負的額度應該不行")
 	}
 }

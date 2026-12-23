@@ -100,9 +100,9 @@ function welcome() {
       h('p', {}, '選一個模組包、取個名字，幾分鐘後朋友就能連進來。'),
       h('a', { class: 'btn', href: me.login_url }, '用 onlte 帳號登入')),
     h('ol', { class: 'layers' },
-      h('li', {}, h('h3', {}, '先申請'), h('p', {}, '說一下想玩什麼、幾個人。管理員看過就會給你額度。')),
       h('li', {}, h('h3', {}, '選模組包'), h('p', {}, '貼上 Modrinth 或 CurseForge 的網址，安裝和開機都自動做完。')),
-      h('li', {}, h('h3', {}, '貼網址進遊戲'), h('p', {}, '每台都有自己的網址，貼到 Minecraft 的多人遊戲就能連。')))));
+      h('li', {}, h('h3', {}, '貼網址進遊戲'), h('p', {}, '每台都有自己的網址，貼到 Minecraft 的多人遊戲就能連。')),
+      h('li', {}, h('h3', {}, '不夠再申請'), h('p', {}, '額度內想開幾台都可以。要更多的話，說一下想玩什麼，管理員會回你。')))));
 }
 
 // slide 是一條有名稱和數字的滑桿
@@ -129,44 +129,57 @@ function accessFields(v) {
     () => ({ open: open(), players: players.value.split(/[\s,，、]+/).filter(Boolean) })];
 }
 
+const pending = () => me.status === 'pending';
+const amount = (mem, cpu, disk) => `記憶體 ${gb(mem)}、CPU ${cpu} 核、硬碟 ${disk} GB`;
 function applyPage() {
-  if (me.status === 'pending') {
+  if (pending()) {
     page.replaceChildren(h('div', { class: 'stack narrow' }, h('h1', {}, '等管理員審核'),
-      h('p', {}, '申請已經送出。結果會寄到你的 onlte 信箱，回到這一頁也看得到。')));
+      h('p', {}, '申請已經送出。結果會寄到你的 onlte 信箱，回到這一頁也看得到。'),
+      me.quota.mem_mb > 0 && h('p', {}, h('a', { href: '#/' }, '回到我的伺服器'))));
     every(20, async () => { const m = await api('/me'); if (m.status !== me.status) go(); });
     return;
   }
+  const q = me.quota, any = q.mem_mb > 0;
   const err = h('p', { class: 'alert', role: 'alert', hidden: true });
   const want = h('textarea', { id: 'want', maxLength: 500, placeholder: '例如：Create 模組包，想跟朋友蓋工廠' });
   const people = h('input', { id: 'people', type: 'number', inputmode: 'numeric', min: '1', max: '50' });
   const pass = h('p', { class: 'hint', role: 'status' });
-  const ask = [slide('servers', '開幾台', 1, 5, 1, 1, v => v + ' 台', ''),
-    slide('mem', '記憶體', 2, 12, 1, 4, v => v + ' GB', '全部加起來。小型模組包 4 GB，大型的 6 GB 以上。'),
-    slide('cpu', 'CPU', 1, 8, 1, 2, v => v + ' 核', ''),
-    slide('disk', '硬碟', 5, 100, 5, 15, v => v + ' GB', '')];
-  const size = () => ({ servers: +ask[0].input.value, mem_mb: ask[1].input.value * 1024, cpu: +ask[2].input.value, disk_gb: +ask[3].input.value });
-  const sync = () => { const q = size(), a = me.auto;
-    pass.textContent = a && Object.keys(q).every(k => q[k] <= a[k]) ? '這個大小送出後會直接通過，馬上可以開。' : '這個大小要等管理員審核。'; };
+  const ask = [slide('mem', '記憶體', 2, 12, 1, any ? Math.min(12, Math.ceil(q.mem_mb / 1024) + 2) : 6, v => v + ' GB', MEM_HINT),
+    slide('cpu', 'CPU', 1, 8, 1, Math.max(2, Math.ceil(q.cpu)), v => v + ' 核', ''),
+    slide('disk', '硬碟', 5, 100, 5, Math.max(10, q.disk_gb), v => v + ' GB', '')];
+  const size = () => ({ mem_mb: ask[0].input.value * 1024, cpu: +ask[1].input.value, disk_gb: +ask[2].input.value });
+  const send = h('button', {}, '送出申請');
+  const sync = () => { const a = size(), have = Object.keys(a).every(k => a[k] <= q[k]);
+    send.disabled = have; pass.textContent = have ? '你現在就能用這麼多，不用申請。' : ''; };
   for (const a of ask) a.input.addEventListener('input', sync);
   sync();
-  const send = h('button', {}, '送出申請');
-  page.replaceChildren(h('div', { class: 'stack narrow' }, h('h1', {}, '申請開伺服器'),
-    me.status === 'denied' && h('div', { class: 'alert' }, h('p', {}, '上次沒有通過，修改後可以再申請。原因：'), h('p', { class: 'quote' }, me.reason)),
+  page.replaceChildren(h('div', { class: 'stack narrow' }, h('h1', {}, any ? '申請更多' : '申請開伺服器'),
+    any && h('p', {}, `你現在全部加起來可以用${amount(q.mem_mb, q.cpu, q.disk_gb)}。等審核的時候照樣能用。`),
+    denied(),
     h('form', { noValidate: true, onsubmit: e => {
       e.preventDefault();
       err.hidden = true;
       send.disabled = true;
       api('/apply', { want: want.value, ask: size(), people: Math.round(+people.value) || 0 })
-        .then(go, x => { err.textContent = x.message; err.hidden = false; send.disabled = false; });
+        .then(() => { if (any) { toast('申請送出了'); location.hash = '#/'; } else go(); }, x => { err.textContent = x.message; err.hidden = false; send.disabled = false; });
     } },
     h('div', { class: 'field' }, h('label', { for: 'want' }, '想玩什麼'), want),
     h('div', { class: 'field' }, h('label', { for: 'people' }, '大概幾個人'), people),
+    h('p', {}, any ? '全部伺服器加起來想要多少：' : '想要多少：'),
     ask.map(a => a.node), pass, err, h('div', {}, send))));
 }
+const MEM_HINT = '小型模組包 4 GB，中型 6 GB，大型 8 GB 以上。';
+const denied = () => me.status === 'denied' && h('div', { class: 'alert' }, h('p', {}, '上次的申請沒有通過，修改後可以再申請。原因：'), h('p', { class: 'quote' }, me.reason));
 
-const left = () => ({ servers: me.quota.servers - me.used.servers, mem: me.quota.mem_mb - me.used.mem_mb,
-  disk: me.quota.disk_gb - me.used.disk_gb, cpu: Math.round((me.quota.cpu - me.used.cpu) * 2) / 2 });
-const canCreate = () => { const l = left(); return me.status === 'approved' && (me.admin || l.servers > 0 && l.mem >= 1024 && l.disk >= 5 && l.cpu >= .5); };
+const left = () => ({ mem: me.quota.mem_mb - me.used.mem_mb, disk: me.quota.disk_gb - me.used.disk_gb, cpu: Math.round((me.quota.cpu - me.used.cpu) * 2) / 2 });
+const canCreate = () => { const l = left(); return me.status !== 'suspended' && (me.admin || l.mem >= 1024 && l.disk >= 5 && l.cpu >= .5); };
+// 還能再開多大、不夠去哪申請
+function room() {
+  if (me.admin || me.status === 'suspended') return;
+  const l = left();
+  return h('p', { class: 'hint' }, canCreate() ? `還能再開 ${amount(Math.floor(l.mem / 512) * 512, l.cpu, l.disk)}。` : '額度用完了，刪掉一台或申請更多就能再開。',
+    pending() ? '申請更多的還在等審核。' : h('a', { href: '#/apply' }, '申請更多'));
+}
 
 function listPage() {
   const box = h('div', { class: 'stack' });
@@ -184,7 +197,7 @@ function listPage() {
       me.status === 'suspended' && h('div', { class: 'alert' }, h('p', {}, '你的帳號目前停權，伺服器都關著，資料還在。原因：'), h('p', { class: 'quote' }, me.reason)),
       d.notice && h('p', { class: 'alert' }, d.notice + '。名單還在，等一下會自動再試。'),
       h('div', { class: 'bar-head' }, h('h1', {}, '我的伺服器'), add),
-      me.status === 'approved' && !canCreate() && h('p', { class: 'hint' }, '額度用完了。想再開一台，要先刪掉一台，或請管理員調高額度。'),
+      denied(), room(),
       d.servers.length ? h('div', { class: 'worlds' }, d.servers.map(world))
         : h('div', { class: 'stack' }, h('p', {}, '還沒有伺服器。貼上模組包連結或選原版，幾分鐘後就能連進去。')),
     ].filter(Boolean));
@@ -204,18 +217,18 @@ function world(v) {
 
 async function newPage() {
   const l = left();
-  if (me.admin && me.status === 'approved') { // 管理員的上限是主機本身
+  if (me.admin && me.status !== 'suspended') { // 管理員的上限是主機本身
     const mine = token;
     let d;
     try { d = await api('/servers'); } catch (e) { d = { notice: e.message }; }
     if (mine !== token) return;
     if (d.notice) { page.replaceChildren(h('p', { class: 'alert' }, d.notice + '，等一下再試。')); return; }
-    Object.assign(l, { servers: Infinity, mem: d.pool_mb, disk: Math.min(d.disk_free_gb, 200), cpu: d.max_cpu });
+    Object.assign(l, { mem: d.pool_mb, disk: Math.min(d.disk_free_gb, 200), cpu: d.max_cpu });
   }
   const maxMem = Math.floor(l.mem / 512) * 512;
   if (!canCreate()) {
     page.replaceChildren(h('div', { class: 'stack narrow' }, h('h1', {}, '額度用完了'),
-      h('p', {}, '刪掉一台，或請管理員把額度調高，就能再開新的。'), h('a', { href: '#/' }, '回到我的伺服器')));
+      h('p', {}, me.status === 'suspended' ? '帳號停權中，不能開新的。' : '刪掉一台，或申請更多，就能再開新的。'), h('p', {}, h('a', { href: '#/' }, '回到我的伺服器'))));
     return;
   }
   const err = h('p', { class: 'alert', role: 'alert', hidden: true }), full = h('p', { class: 'alert', hidden: true });
@@ -225,7 +238,7 @@ async function newPage() {
   const version = h('input', { id: 'version', list: 'versions', autocomplete: 'off', placeholder: '1.20.1' });
   const [accessBox, access] = accessFields({ open: false, players: [] });
   const slider = (id, min, max, step, value) => h('input', { id, type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), oninput: sync });
-  const mem = slider('mem', 2048, maxMem, 512, Math.min(maxMem, 4096)), cpu = slider('cpu', .5, l.cpu, .5, me.admin ? 2 : Math.max(.5, Math.floor(l.cpu / l.servers * 2) / 2)), disk = slider('disk', 5, l.disk, 1, Math.min(l.disk, me.admin ? 15 : Math.max(5, Math.floor(l.disk / l.servers)), 15));
+  const mem = slider('mem', 2048, maxMem, 512, Math.min(maxMem, 4096)), cpu = slider('cpu', .5, l.cpu, .5, Math.min(l.cpu, 2)), disk = slider('disk', 5, l.disk, 1, Math.min(l.disk, 10));
   const out = { mem: h('output', { for: 'mem' }), cpu: h('output', { for: 'cpu' }), disk: h('output', { for: 'disk' }) };
   const addr = h('p', { class: 'hint' }), eula = h('input', { type: 'checkbox', id: 'eula' });
   const open = h('input', { type: 'checkbox', id: 'public', checked: true });
@@ -239,7 +252,7 @@ async function newPage() {
   function sync() {
     packBox.hidden = vanilla();
     verHint.textContent = vanilla() ? '跟大家遊戲裡的版本一樣就好。' : '要跟模組包支援的版本一樣，模組包的頁面上有寫。';
-    memHint.textContent = (vanilla() ? '原版 2 到 4 GB 就夠。' : '小型模組包 4 GB，大型的 6 GB 以上。') + (maxMem <= 6144 ? `你最多能用 ${gb(maxMem)}，不夠的話請管理員調高額度。` : '');
+    memHint.textContent = (vanilla() ? '原版 2 到 4 GB 就夠。' : MEM_HINT) + (me.admin ? '' : `你還能用 ${gb(maxMem)}。`);
     mem.min = vanilla() ? '1024' : String(Math.min(2048, maxMem));
     out.mem.textContent = gb(+mem.value); out.cpu.textContent = cpu.value + ' 核'; out.disk.textContent = disk.value + ' GB';
     const n = name.value.trim();
@@ -258,7 +271,7 @@ async function newPage() {
     ...accessBox,
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'mem' }, '記憶體'), out.mem), mem, memHint),
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'cpu' }, 'CPU'), out.cpu), cpu),
-    h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'disk' }, '硬碟'), out.disk), disk),
+    h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'disk' }, '硬碟'), out.disk), disk, h('p', { class: 'hint' }, '原版 5 GB 就夠，模組包 10 GB 比較放心。')),
     full,
     h('div', { class: 'agree' }, open, h('label', { for: 'public' }, '公開狀態頁，朋友不用登入就能看有沒有開、幾個人在玩')),
     h('div', { class: 'agree' }, eula, h('label', { for: 'eula' }, '我同意 ', h('a', { href: 'https://www.minecraft.net/eula', target: '_blank', rel: 'noopener' }, 'Minecraft EULA'))),
@@ -477,12 +490,12 @@ function remove(v) {
 }
 
 // ---- 管理
-const DID = { bundle: '打包', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改自動核准', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
+const DID = { bundle: '打包', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };
-  const [a, A] = f('伺服器（台）', q.servers, '1'), [b, B] = f('記憶體（GB）', q.mem_mb / 1024, '0.5'), [c, C] = f('CPU（核）', q.cpu, '0.5'), [d, D] = f('硬碟（GB）', q.disk_gb, '1');
-  return [h('div', { class: 'quota' }, A, B, C, D), () => ({ servers: Math.round(+a.value), mem_mb: Math.round(b.value * 1024), cpu: +c.value, disk_gb: Math.round(+d.value) })];
+  const [b, B] = f('記憶體（GB）', q.mem_mb / 1024, '0.5'), [c, C] = f('CPU（核）', q.cpu, '0.5'), [d, D] = f('硬碟（GB）', q.disk_gb, '1');
+  return [h('div', { class: 'quota' }, B, C, D), () => ({ mem_mb: Math.round(b.value * 1024), cpu: +c.value, disk_gb: Math.round(+d.value) })];
 }
 function reasonField(label) {
   const id = 'r' + ++n, i = h('input', { id, maxLength: 200, placeholder: '對方會看到' });
@@ -502,30 +515,30 @@ async function adminPage() {
     scrollTo(0, y);
   }) }, text);
   const [autoGrid, autoQuota] = quotaForm(d.auto.quota), autoOn = h('input', { type: 'checkbox', id: 'auto', checked: d.auto.on });
-  const autoBox = h('section', {}, h('h2', {}, '自動核准'), h('form', { class: 'applicant', noValidate: true, onsubmit: e => {
+  const autoBox = h('section', {}, h('h2', {}, '免申請額度'), h('form', { class: 'applicant', noValidate: true, onsubmit: e => {
     e.preventDefault();
-    busy(e.submitter, async () => { await api('/admin/auto', { on: autoOn.checked, quota: autoQuota() }); toast(autoOn.checked ? '自動核准打開了' : '自動核准關掉了'); });
-  } }, h('div', { class: 'agree' }, autoOn, h('label', { for: 'auto' }, '申請的大小在這個範圍內，就直接通過')), autoGrid,
-    h('p', { class: 'hint' }, '每一項都不超過才算。被退回過的人還是會等你審。'), h('div', {}, h('button', {}, '儲存'))));
-  const wait = d.users.filter(u => u.status === 'pending'), rest = d.users.filter(u => ['approved', 'suspended', 'denied'].includes(u.status));
+    busy(e.submitter, async () => { await api('/admin/auto', { on: autoOn.checked, quota: autoQuota() }); toast(autoOn.checked ? '存好了，馬上生效' : '關掉了，每個人都要先申請'); });
+  } }, h('div', { class: 'agree' }, autoOn, h('label', { for: 'auto' }, '不用申請就能開')), autoGrid,
+    h('p', { class: 'hint' }, '每個人全部伺服器加起來，沒超過就能一直開；超過才要申請。能登入的人都算，已經開的不受影響。'), h('div', {}, h('button', {}, '儲存'))));
+  const wait = d.users.filter(u => u.status === 'pending'), rest = d.users.filter(u => u.status !== 'pending');
   page.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, '管理'),
     d.notice && h('p', { class: 'alert' }, d.notice),
     h('div', { class: 'host' }, meter('記憶體', d.host.used_mb, d.host.pool_mb, `${+(d.host.used_mb / 1024).toFixed(1)} / ${gb(d.host.pool_mb)}`), h('p', { class: 'note' }, `硬碟還能分出 ${d.host.disk_free_gb} GB`)),
     autoBox,
     h('section', {}, h('h2', {}, wait.length ? `等你審核（${wait.length}）` : '沒有待審的申請'), wait.map(u => {
-      const [grid, quota] = quotaForm(u.ask.servers ? u.ask : d.default_quota), [r, rBox] = reasonField('退回的原因');
+      const [grid, quota] = quotaForm(u.ask.mem_mb ? u.ask : d.default_quota), [r, rBox] = reasonField('退回的原因');
       return h('article', { class: 'applicant' }, h('div', { class: 'slide' }, h('b', {}, u.username), h('span', { class: 'hint' }, when(u.applied_at))),
-        h('p', { class: 'quote' }, u.want), h('p', { class: 'hint' }, `${u.people} 個人。下面是對方想要的大小，可以改完再核准。`),
+        h('p', { class: 'quote' }, u.want), h('p', { class: 'hint' }, `${u.people} 個人。下面是全部伺服器加起來想要的大小，可以改完再核准。`),
         grid, rBox, h('div', { class: 'row' }, decide(u, 'approve', '核准', '', () => ({ quota: quota() })), decide(u, 'deny', '退回', 'quiet', () => ({ reason: r.value }))));
     })),
     h('section', {}, h('h2', {}, '全部伺服器'), d.servers.length ? h('div', { class: 'lines' }, d.servers.map(v =>
       h('div', {}, h('a', { href: '#/s/' + v.id }, v.name), h('span', { class: 'row' }, h('span', { class: 'hint' }, `${v.owner}，${gb(v.mem_mb)}`), stateTag(v.state))))) : h('p', { class: 'hint' }, '還沒有人開。')),
     h('section', {}, h('h2', {}, '使用者'), rest.map(u => {
-      const [grid, quota] = quotaForm(u.quota.servers ? u.quota : d.default_quota), [r, rBox] = reasonField('停權的原因');
+      const [grid, quota] = quotaForm(u.quota.mem_mb ? u.quota : d.default_quota), [r, rBox] = reasonField('停權的原因');
       return h('div', { class: 'person' }, h('details', {}, h('summary', {}, h('b', {}, u.username),
-        h('span', { class: 'hint' }, u.status === 'suspended' ? '停權中' : u.status === 'denied' ? '沒有通過' : u.username === me.username ? '管理員，不受額度限制' : `${u.quota.servers} 台，${gb(u.quota.mem_mb)}，點開調整`)),
+        h('span', { class: 'hint' }, u.status === 'suspended' ? '停權中' : u.username === me.username ? '管理員，不受額度限制' : `開了 ${gb(d.servers.filter(v => v.owner === u.username).reduce((a, v) => a + v.mem_mb, 0))}，${u.quota.mem_mb ? '額度 ' + gb(u.quota.mem_mb) : '免申請額度'}`)),
       h('div', {}, u.reason && h('p', { class: 'quote' }, '原因：' + u.reason),
-        u.status === 'approved' && [u.username !== me.username && [grid, h('div', {}, decide(u, 'quota', '調整額度', '', () => ({ quota: quota() })))], rBox, h('div', {}, decide(u, 'suspend', '停權', 'danger', () => ({ reason: r.value })))],
+        u.status !== 'suspended' && [u.username !== me.username && [grid, d.auto.on && h('p', { class: 'hint' }, '比免申請額度小的項目，會照免申請額度算。'), h('div', {}, decide(u, 'quota', '調整額度', '', () => ({ quota: quota() })))], rBox, h('div', {}, decide(u, 'suspend', '停權', 'danger', () => ({ reason: r.value })))],
         u.status === 'suspended' && h('div', {}, decide(u, 'resume', '恢復', '', () => ({})))) ));
     })),
     h('section', {}, h('h2', {}, '最近的操作'), h('div', { class: 'lines' }, d.audit.slice(0, 30).map(a =>
@@ -555,7 +568,7 @@ async function go() {
   else if (!me.username) welcome();
   else if (at === '/admin' && me.admin) await adminPage();
   else if (s) serverPage(s[1]);
-  else if (!['approved', 'suspended'].includes(me.status)) applyPage();
+  else if (me.status !== 'suspended' && !me.admin && (at === '/apply' || !me.quota.mem_mb && !me.used.mem_mb)) applyPage();
   else if (at === '/new') await newPage();
   else listPage();
 }

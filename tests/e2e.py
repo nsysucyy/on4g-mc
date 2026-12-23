@@ -134,7 +134,7 @@ def whitelist():
             time.sleep(2)
         check(not left, f"重開好了 {left or ''}")
 
-    def listed(n): return api("amy", f"/api/servers/{ids[n]}/command", {"line": "whitelist list"})[1]["output"]
+    def listed(n): return api("amy", f"/api/servers/{ids[n]}/command", {"line": "whitelist list"})[1].get("output", "沒有回應")
     two = ["old", "newest"]
     for n in two:
         c, r = api("amy", f"/api/servers/{ids[n]}/access", {"open": True, "players": []})
@@ -162,8 +162,8 @@ try:
     spawn("web", "setpriv", "--reuid=onmc", "--regid=onmc", "--init-groups", "--no-new-privs", BIN / "mcweb", MC_BIND="127.0.0.1:18113", MC_DB=d / "web/mc.sqlite",
           MC_OUTBOX=d / "outbox", MC_SOCK=d / "a.sock", MC_ORIGIN="http://127.0.0.1:18113", SSO_ME_URL="http://127.0.0.1:18188/")
     time.sleep(1.5)
-    check(api("amy", "/api/apply", {"want": "測試", "people": 3, "ask": {"servers": 3, "mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "申請")
-    check(api("boss", "/api/admin/users/amy/approve", {"quota": {"servers": 3, "mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "核准")
+    check(api("amy", "/api/apply", {"want": "測試", "people": 3, "ask": {"mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "申請")
+    check(api("boss", "/api/admin/users/amy/approve", {"quota": {"mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "核准")
     for name, kind, version, pack in SERVERS:
         c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": pack, "mem_mb": MEM.get(name, 3072), "disk_gb": 5, "cpu": 2 if name == "curse" else 1, "players": ["Notch"], "public": True, "eula": True})
         check(c == 200 and not r["notice"], f"建立 {name} {r}")

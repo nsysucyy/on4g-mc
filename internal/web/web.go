@@ -57,7 +57,7 @@ type Web struct {
 }
 
 // DefaultQuota 是核准時預填的額度。
-var DefaultQuota = store.Quota{Servers: 1, MemMB: 8192, DiskGB: 10, CPU: 2}
+var DefaultQuota = store.Quota{MemMB: 8192, DiskGB: 10, CPU: 2}
 
 const maxCPU = 8 // 管理員不看額度，但一台最多用這麼多核，不然會拖慢整台主機
 
@@ -169,7 +169,7 @@ func message(err error) (int, string) {
 		code int
 	}{
 		{store.ErrQuota, 409}, {store.ErrNameTaken, 409}, {store.ErrState, 409},
-		{store.ErrNotApproved, 403}, {store.ErrNotFound, 404},
+		{store.ErrSuspended, 403}, {store.ErrNotFound, 404},
 		{agentclient.ErrFull, 409}, {agentclient.ErrBusy, 409},
 		{agentclient.ErrNotFound, 404}, {agentclient.ErrDown, 503},
 	} {
@@ -223,15 +223,6 @@ func (s *Web) who(r *http.Request) (m me, ok bool, err error) {
 		return me{}, false, nil
 	}
 	u, err := s.db.Touch(w.Username, w.Name, w.Email)
-	if err == nil && w.Admin && u.Status == "none" { // 管理員不用自己審自己
-		auto := false
-		if auto, err = s.db.Apply(u.Username, "管理員", 1, DefaultQuota); err == nil && !auto {
-			err = s.db.Decide(u.Username, u.Username, "approve", "", DefaultQuota)
-		}
-		if err == nil {
-			u, err = s.db.User(u.Username)
-		}
-	}
 	return me{u, w.Admin}, err == nil, err
 }
 
@@ -277,8 +268,8 @@ func (s *Web) may(m me, id string, act bool) (spec.Server, error) {
 	if sv.Owner != m.Username {
 		return sv, store.ErrNotFound
 	}
-	if act && m.Status != "approved" {
-		return sv, store.ErrNotApproved
+	if act && m.Status == "suspended" {
+		return sv, store.ErrSuspended
 	}
 	return sv, nil
 }

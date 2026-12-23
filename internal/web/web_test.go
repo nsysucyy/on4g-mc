@@ -128,6 +128,9 @@ func setup(t *testing.T) *site {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	if err := db.SetAuto(store.Auto{Quota: DefaultQuota}); err != nil { // 沒特別說的測試都要先申請
+		t.Fatal(err)
+	}
 	s := &site{t: t, db: db, outbox: t.TempDir(), done: make(chan struct{}), api: &fakeAPI{st: map[string]spec.Status{}, fail: map[string]error{}}}
 	s.h = New(Config{Origin: origin, Allow: []string{"192.168.8.1"}, Outbox: s.outbox, Recheck: 20 * time.Millisecond, Wait: 50 * time.Millisecond, Done: s.done},
 		db, s.api, fakeSSO{
@@ -172,8 +175,8 @@ func (s *site) ok(who, method, path, body string) map[string]any {
 }
 
 // 申請時要的資源，接在 JSON 後半
-const ask = `"ask":{"servers":1,"mem_mb":4096,"disk_gb":10,"cpu":2}}`
-const quota = `{"quota":{"servers":2,"mem_mb":8192,"disk_gb":30,"cpu":4}}`
+const ask = `"ask":{"mem_mb":4096,"disk_gb":10,"cpu":2}}`
+const quota = `{"quota":{"mem_mb":8192,"disk_gb":30,"cpu":4}}`
 
 func (s *site) approve(who string) {
 	s.t.Helper()
@@ -199,7 +202,7 @@ func TestMe(t *testing.T) {
 		t.Errorf("%v", m)
 	}
 	m := s.ok("boss", "GET", "/api/me", "")
-	if m["admin"] != true || m["status"] != "approved" || m["quota"].(map[string]any)["mem_mb"] != 8192.0 {
+	if m["admin"] != true || m["status"] == "pending" {
 		t.Errorf("管理員不用申請：%v", m)
 	}
 }
@@ -207,7 +210,7 @@ func TestMe(t *testing.T) {
 func TestApply(t *testing.T) {
 	s := setup(t)
 	for _, bad := range []string{`{"want":" ","people":3}`, `{"want":"x","people":0}`, `{"want":"x","people":51}`,
-		`{"want":"` + strings.Repeat("字", 501) + `","people":1,` + ask, `{"want":"x","people":1}`, `{"want":"x","people":1,"ask":{"servers":99,"mem_mb":4096,"disk_gb":10,"cpu":2}}`, `{"want":"x","people":0,` + ask, `x`} {
+		`{"want":"` + strings.Repeat("字", 501) + `","people":1,` + ask, `{"want":"x","people":1}`, `{"want":"x","people":1,"ask":{"mem_mb":4096,"disk_gb":99999,"cpu":2}}`, `{"want":"x","people":0,` + ask, `x`} {
 		if c, _ := s.call("amy", "POST", "/api/apply", bad); c != 400 {
 			t.Errorf("%.40s: %d", bad, c)
 		}
@@ -230,7 +233,7 @@ func TestApply(t *testing.T) {
 
 func TestCreate(t *testing.T) {
 	s := setup(t)
-	if c, _ := s.call("amy", "POST", "/api/servers", body("one")); c != 403 {
+	if c, _ := s.call("amy", "POST", "/api/servers", body("one")); c != 409 {
 		t.Error("沒核准：", c)
 	}
 	s.approve("amy")
@@ -254,7 +257,7 @@ func TestCreate(t *testing.T) {
 	if f := s.ok("amy", "GET", "/api/servers", "")["free_mb"]; f != 8192.0 {
 		t.Error("新增頁要知道主機還剩多少：", f)
 	}
-	if u := s.ok("amy", "GET", "/api/me", "")["used"].(map[string]any); u["servers"] != 1.0 || u["mem_mb"] != 4096.0 {
+	if u := s.ok("amy", "GET", "/api/me", "")["used"].(map[string]any); u["mem_mb"] != 4096.0 {
 		t.Error(u)
 	}
 }
@@ -764,47 +767,45 @@ func TestAssetsHaveVersion(t *testing.T) {
 }
 
 // 管理員可以設：申請的資源在範圍內就直接通過。
-func TestAutoApprove(t *testing.T) {
+func TestFree(t *testing.T) {
 	s := setup(t)
-	apply := func(who, a string) string {
-		t.Helper()
-		s.ok(who, "POST", "/api/apply", `{"want":"x","people":3,`+a)
-		return s.ok(who, "GET", "/api/me", "")["status"].(string)
-	}
-	const auto = `{"on":true,"quota":{"servers":1,"mem_mb":4096,"disk_gb":10,"cpu":2}}`
-	if s.ok("amy", "GET", "/api/me", "")["auto"] != nil {
-		t.Error("預設是關的")
-	}
+	const auto = `{"on":true,"quota":{"mem_mb":6144,"disk_gb":20,"cpu":4}}`
 	if c, _ := s.call("amy", "POST", "/api/admin/auto", auto); c != 403 {
 		t.Error("只有管理員能設：", c)
 	}
-	if c, _ := s.call("boss", "POST", "/api/admin/auto", `{"on":true,"quota":{"servers":0}}`); c != 400 {
-		t.Error("開的時候要有合理的範圍：", c)
+	if c, _ := s.call("boss", "POST", "/api/admin/auto", `{"on":true,"quota":{"mem_mb":0}}`); c != 400 {
+		t.Error("要有合理的範圍：", c)
+	}
+	mem := func() float64 {
+		t.Helper()
+		return s.ok("amy", "GET", "/api/me", "")["quota"].(map[string]any)["mem_mb"].(float64)
+	}
+	if mem() != 0 {
+		t.Error("關著就沒有免申請額度")
 	}
 	s.ok("boss", "POST", "/api/admin/auto", auto)
-	if a := s.ok("boss", "GET", "/api/admin/overview", "")["auto"].(map[string]any); a["on"] != true || a["quota"].(map[string]any)["mem_mb"] != 4096.0 {
+	if a := s.ok("boss", "GET", "/api/admin/overview", "")["auto"].(map[string]any); a["on"] != true || a["quota"].(map[string]any)["mem_mb"] != 6144.0 {
 		t.Error("設定要記住：", a)
 	}
-	if s.ok("amy", "GET", "/api/me", "")["auto"] == nil {
-		t.Error("申請的人要看得到多少會直接過")
+	if mem() != 6144 {
+		t.Error(mem())
 	}
-	if got := apply("amy", ask); got != "approved" { // 剛好等於上限
-		t.Error(got)
+	id := s.create("amy", "one") // 沒申請也能開，也能操作
+	s.ok("amy", "POST", "/api/servers/"+id+"/stop", "")
+	if c, m := s.call("amy", "POST", "/api/servers", body("two")); c != 409 || !strings.Contains(m["error"].(string), "申請") {
+		t.Error("超過要說可以申請：", c, m)
 	}
-	m := s.ok("amy", "GET", "/api/me", "")
-	if q := m["quota"].(map[string]any); q["mem_mb"] != 4096.0 || q["servers"] != 1.0 || m["auto"] != nil {
-		t.Error("額度就是申請的大小：", m)
+	if c, _ := s.call("amy", "POST", "/api/apply", `{"want":"x","people":3,`+ask); c != 400 {
+		t.Error("本來就有的不用申請：", c)
 	}
-	s.create("amy", "one")
-	if got := apply("bob", strings.Replace(ask, `"cpu":2`, `"cpu":2.5`, 1)); got != "pending" { // 只有一項超過也要審
-		t.Error(got)
-	}
-	s.ok("boss", "POST", "/api/admin/users/bob/deny", `{"reason":"先不要"}`)
-	if s.ok("bob", "GET", "/api/me", "")["auto"] != nil {
-		t.Error("被退回過的人不會直接過，不要說會")
-	}
-	if got := apply("bob", ask); got != "pending" {
-		t.Error("被退回過就要人來審：", got)
+	s.ok("amy", "POST", "/api/apply", `{"want":"x","people":3,`+strings.Replace(ask, "4096", "8192", 1))
+	s.ok("amy", "POST", "/api/servers/"+id+"/start", "")
+	s.ok("boss", "POST", "/api/admin/users/amy/approve", quota)
+	s.create("amy", "two")
+	s.ok("bob", "GET", "/api/me", "")
+	s.ok("boss", "POST", "/api/admin/users/bob/suspend", `{"reason":"x"}`)
+	if c, m := s.call("bob", "POST", "/api/servers", body("bobs")); c != 403 || !strings.Contains(m["error"].(string), "停權") {
+		t.Error(c, m)
 	}
 }
 

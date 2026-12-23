@@ -62,11 +62,21 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await look(guest, '1 首頁');
 
     const p = await open(u);
+    await p.getByText('還能再開 記憶體 6 GB、CPU 2 核、硬碟 10 GB').waitFor();
+    check(await p.getByRole('link', { name: '開一台' }).count() > 0, size + '｜第一次來不用申請就能開');
+    await look(p, '14 第一次來');
+    await p.getByRole('link', { name: '申請更多' }).click();
+    await p.locator('#mem').fill('6');
+    await p.locator('#disk').fill('10');
+    await p.getByText('不用申請').waitFor();
+    check(await p.getByRole('button', { name: '送出申請' }).isDisabled(), size + '｜本來就有的大小不用申請');
+    await p.locator('#mem').fill('8');
     await p.getByLabel('想玩什麼').fill('Create 模組包，蓋工廠');
     await p.getByLabel('大概幾個人').fill('4');
     await look(p, '2 申請');
     await p.getByRole('button', { name: '送出申請' }).click();
-    await p.getByText('等管理員審核').waitFor();
+    await p.getByText('還在等審核').waitFor();
+    check(await p.getByRole('link', { name: '開一台' }).count() > 0, size + '｜等審核時照樣能開');
 
     const boss = await open('boss');
     await boss.goto(base + '/#/admin');
@@ -78,12 +88,13 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.reload();
     await p.getByText('先說明一下人數').waitFor();
     check(true, size + '｜退回看得到原因');
+    await p.getByRole('link', { name: '申請更多' }).click();
     await p.getByLabel('想玩什麼').fill('Create，四個人');
     await p.getByLabel('大概幾個人').fill('4');
     await p.getByRole('button', { name: '送出申請' }).click();
-    await p.getByText('等管理員審核').waitFor();
+    await p.getByText('還在等審核').waitFor();
+    check(await p.getByRole('link', { name: '開一台' }).count() > 0, size + '｜等審核時照樣能開');
     await boss.reload();
-    await app.getByLabel('伺服器（台）').fill('2');
     await app.getByLabel('記憶體（GB）').fill('8');
     await app.getByRole('button', { name: '核准' }).click();
     await app.waitFor({ state: 'detached' });
@@ -206,29 +217,22 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByText('還沒有伺服器').waitFor();
     check(true, size + '｜刪除後回到清單');
 
-    // 自動核准：範圍內直接過
-    await boss.goto(base + '/#/admin'); await boss.reload();
-    await boss.getByLabel(/直接通過/).check();
-    const autoForm = boss.locator('form', { hasText: '直接通過' });
-    await autoForm.getByLabel('記憶體（GB）').fill('4');
-    await autoForm.getByRole('button', { name: '儲存' }).click();
-    await boss.getByText('自動核准打開了').waitFor();
-    await look(boss, '14 自動核准');
-    const fast = await open(u + '-fast');
-    await fast.getByText('會直接通過').waitFor();
-    await fast.locator('#mem').fill('8');
-    await fast.getByText('要等管理員審核').waitFor();
-    await fast.locator('#mem').fill('4');
-    await fast.getByLabel('想玩什麼').fill('原版生存');
-    await fast.getByLabel('大概幾個人').fill('2');
-    await look(fast, '15 申請會直接過');
-    await fast.getByRole('button', { name: '送出申請' }).click();
-    await fast.getByRole('link', { name: '開一台' }).first().waitFor();
-    check(true, size + '｜範圍內直接通過');
-    await boss.reload();
-    await boss.getByLabel(/直接通過/).uncheck();
-    await autoForm.getByRole('button', { name: '儲存' }).click();
-    await boss.getByText('自動核准關掉了').waitFor();
+    // 免申請額度關掉：新來的人要先申請
+    const freeForm = boss.locator('form', { hasText: '不用申請就能開' });
+    const setFree = async (on, said) => {
+      await boss.goto(base + '/#/admin'); await boss.reload();
+      await boss.getByLabel('不用申請就能開').setChecked(on);
+      await freeForm.getByRole('button', { name: '儲存' }).click();
+      await boss.getByText(said).waitFor();
+    };
+    await setFree(false, '每個人都要先申請');
+    const fresh = await open(u + '-new');
+    await fresh.getByRole('heading', { name: '申請開伺服器' }).waitFor();
+    await look(fresh, '15 要先申請');
+    await setFree(true, '馬上生效');
+    await fresh.reload();
+    await fresh.getByText('還能再開').waitFor();
+    check(true, size + '｜免申請額度開關馬上有用');
 
     // 管理員：不受額度限制，可以一直開
     for (const i of [1, 2]) {
