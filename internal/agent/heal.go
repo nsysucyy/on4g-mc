@@ -105,6 +105,11 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 	if r2, err := a.usable(id); err != nil || r2 != r || r.rev != rev {
 		return false // 剛好有人按了關機或重開
 	}
+	if i := slices.IndexFunc(f.Drop, func(m doctor.Mod) bool { return m.Short }); i >= 0 && r.Installed {
+		// 開好過的世界可能已經有它的東西，拿掉會不見；讓人決定
+		f.Why = "「" + f.Drop[i].Name + "」少了它需要的模組。拿掉它，世界裡屬於它的東西會消失，所以沒有自動處理"
+		f.Drop = slices.DeleteFunc(f.Drop, func(m doctor.Mod) bool { return m.Short })
+	}
 	pack := r.Server.Kind == spec.Modrinth || r.Server.Kind == spec.CurseForge
 	back := leftover(root, r.Server.Removed)
 	news := len(f.Need) > 0 || slices.ContainsFunc(f.Drop, func(m doctor.Mod) bool { return !slices.Contains(r.Server.Removed, m.File) })

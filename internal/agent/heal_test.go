@@ -101,6 +101,38 @@ func TestHealStillTalking(t *testing.T) {
 	}
 }
 
+// 已經開好過的世界：少了函式庫就拿掉內容模組的話，世界裡那些方塊會消失。停下來講，不要自己動。
+func TestHealKeepsWorld(t *testing.T) {
+	const noClass = bootLine + `[main/ERROR]: Failed to start the minecraft server
+java.lang.NoClassDefFoundError: big/library/Api
+	at cool.blocks.Blocks.start(Blocks.java:5) ~[hud-1.jar:?]
+`
+	for _, played := range []bool{false, true} {
+		w, s, _ := packed(t)
+		if played {
+			w.d.set(s.ID, dock.Info{Exists: true, Running: true, Health: "healthy", StartedAt: 5})
+			w.a.Sample(ctx)
+		}
+		w.d.log = noClass
+		w.exit(s.ID, 1)
+		w.a.Sample(ctx)
+		if w.has("mods/hud-1.jar") != played {
+			t.Errorf("開好過=%v：檔案還在=%v", played, !played)
+		}
+		if st, _ := w.a.List(ctx); played && (st[s.ID].State != "error" || !strings.Contains(st[s.ID].Reason, "hud-1.jar") || !strings.Contains(st[s.ID].Reason, "世界")) {
+			t.Errorf("%+v", st[s.ID])
+		}
+		// 只能裝在玩家電腦的，本來就沒在世界裡，開好過也照拿
+		w.d.log = badMod
+		must(t, w.a.Start(ctx, s.ID))
+		w.exit(s.ID, 1)
+		w.a.Sample(ctx)
+		if w.has("mods/hud-1.jar") {
+			t.Errorf("開好過=%v：玩家專用的沒拿掉", played)
+		}
+	}
+}
+
 // 拿掉後又被裝回來：試幾次就停，不要一直重開。
 func TestHealComesBack(t *testing.T) {
 	w, s, _ := packed(t)

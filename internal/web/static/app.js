@@ -114,7 +114,7 @@ function minutes(v) {
   return m < 1 ? '剛開始' : `已經 ${m} 分鐘`;
 }
 const why = v => v.state === 'error' && h('div', { class: 'why', }, h('p', {}, v.reason),
-  v.pack && h('p', {}, '可以換這個模組包的別的版本，或換一個模組包。一定要玩這個的話，寫信到 ', h('a', { href: 'mailto:contact@onlte.com' }, 'contact@onlte.com'), ' 請管理員看。'),
+  v.pack && !v.reason.startsWith('記憶體') && h('p', {}, '可以換這個模組包的別的版本，或換一個模組包。一定要玩這個的話，寫信到 ', h('a', { href: 'mailto:contact@onlte.com' }, 'contact@onlte.com'), ' 請管理員看。'),
   v.last_lines?.length > 0 && h('pre', {}, v.last_lines.join('\n')));
 // fixed：很多模組包沒標清楚哪些模組不能裝在伺服器，開不起來時系統會自己處理
 const fixed = v => {
@@ -398,7 +398,7 @@ function serverPage(id) {
         try { await navigator.clipboard.writeText(url); toast('已複製狀態頁連結，傳給朋友就能看'); } catch { toast(url); }
       } }, '複製狀態頁連結'))]);
     setInfo(JSON.stringify(v) + minute, () => [v.notice && h('p', { class: 'note' }, v.notice + '，等一下會自動再試。'),
-      v.state === 'installing' && h('p', { class: 'note' }, `${minutes(v)}。大型模組包第一次安裝可能要 10 分鐘以上，可以先離開這一頁。`),
+      v.state === 'installing' && h('p', { class: 'note' }, `${minutes(v)}。大型模組包第一次安裝可能要 10 分鐘以上。${v.pack ? '碰到不能裝在伺服器的模組會自動處理、重新開機，' : ''}可以先離開這一頁。`),
       v.state === 'suspended' && h('p', { class: 'note' }, '帳號停權期間不能操作，資料還在。'),
       v.state === 'asleep' && h('p', { class: 'note' }, '20 分鐘沒人在線，先休眠把記憶體讓出來，世界已經存好。朋友在遊戲裡按加入就會自動叫醒；不想被叫醒就按關機。'),
       v.state === 'restoring' && h('p', { class: 'note' }, '正在把世界換回備份的樣子，做完就能再開。'),
