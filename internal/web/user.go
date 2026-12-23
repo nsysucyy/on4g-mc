@@ -71,13 +71,14 @@ func (s *Web) apply(w http.ResponseWriter, r *http.Request, m me) {
 // view 是畫面要的一台伺服器。
 type view struct {
 	spec.Server
-	Address    string   `json:"address"`
-	State      string   `json:"state"`
-	Reason     string   `json:"reason"`
-	LastLines  []string `json:"last_lines"`
-	MemUsedMB  int      `json:"mem_used_mb"`
-	CPUPercent float64  `json:"cpu_percent"`
-	StartedAt  int64    `json:"started_at"`
+	Address    string       `json:"address"`
+	State      string       `json:"state"`
+	Reason     string       `json:"reason"`
+	LastLines  []string     `json:"last_lines"`
+	MemUsedMB  int          `json:"mem_used_mb"`
+	CPUPercent float64      `json:"cpu_percent"`
+	StartedAt  int64        `json:"started_at"`
+	Bundle     *spec.Bundle `json:"bundle"`
 }
 
 // views 把名單和主機上的實際狀態合起來。連不到主機時名單照樣給，狀態是 unknown。
@@ -98,7 +99,7 @@ func (s *Web) views(ctx context.Context, list []spec.Server) (out []view, notice
 		v := view{Server: sv, Address: sv.Name + routes.Domain, State: "unknown", LastLines: []string{}}
 		if x, ok := st[sv.ID]; ok {
 			v.State, v.Reason, v.LastLines = x.State, x.Reason, x.LastLines
-			v.MemUsedMB, v.CPUPercent, v.StartedAt = x.MemUsedMB, x.CPUPercent, x.StartedAt
+			v.MemUsedMB, v.CPUPercent, v.StartedAt, v.Bundle = x.MemUsedMB, x.CPUPercent, x.StartedAt, x.Bundle
 		} else if err == nil {
 			v.State, v.Reason = "error", "主機上找不到這台，請通知管理員"
 		}

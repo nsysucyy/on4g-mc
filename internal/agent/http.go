@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -126,6 +128,19 @@ func Handler(a *Agent) http.Handler {
 		}
 		reply(w, map[string]bool{"live": live}, err)
 	})
+	each("POST /v1/servers/{id}/bundle", func(w http.ResponseWriter, r *http.Request, id string) {
+		reply(w, ok, a.Bundle(r.Context(), id))
+	})
+	each("GET /v1/servers/{id}/bundle", func(w http.ResponseWriter, r *http.Request, id string) {
+		f, at, err := a.OpenBundle(id)
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		defer f.Close()
+		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, at.UnixNano()))
+		http.ServeContent(w, r, "server.zip", at, &file{f, r.Context()})
+	})
 	each("GET /v1/servers/{id}/logs", func(w http.ResponseWriter, r *http.Request, id string) {
 		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
 		body, err := a.Logs(r.Context(), id, tail)
@@ -152,4 +167,17 @@ func Handler(a *Agent) http.Handler {
 		}
 	})
 	return m
+}
+
+// file 在程式要結束時就停，不會等人家慢慢下載完；對方可以接著下載。
+type file struct {
+	*os.File
+	ctx context.Context
+}
+
+func (f *file) Read(b []byte) (int, error) {
+	if err := f.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return f.File.Read(b)
 }

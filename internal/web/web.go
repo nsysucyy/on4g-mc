@@ -57,7 +57,7 @@ type Web struct {
 }
 
 // DefaultQuota 是核准時預填的額度。
-var DefaultQuota = store.Quota{Servers: 1, MemMB: 8192, DiskGB: 15, CPU: 2}
+var DefaultQuota = store.Quota{Servers: 1, MemMB: 8192, DiskGB: 10, CPU: 2}
 
 const maxCPU = 8 // 管理員不看額度，但一台最多用這麼多核，不然會拖慢整台主機
 
@@ -95,6 +95,8 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 	s.mux.HandleFunc("POST /api/servers/{id}/access", s.server(true, s.access))
 	s.mux.HandleFunc("GET /api/status/{name}", s.status)
 	s.mux.HandleFunc("POST /api/servers/{id}/public", s.server(true, s.setPublic))
+	s.mux.HandleFunc("POST /api/servers/{id}/bundle", s.server(true, s.bundle))
+	s.mux.HandleFunc("GET /api/servers/{id}/bundle", s.server(false, s.download))
 	s.mux.HandleFunc("GET /api/servers/{id}/console", s.server(true, s.console))
 	s.mux.HandleFunc("GET /api/admin/overview", s.admin(s.overview))
 	s.mux.HandleFunc("POST /api/admin/auto", s.admin(s.setAuto))

@@ -83,6 +83,18 @@ func (f *fakeAPI) List(ctx context.Context) (map[string]spec.Status, error) {
 func (f *fakeAPI) Host(ctx context.Context) (spec.Host, error) {
 	return spec.Host{PoolMB: 12288, UsedMB: 4096, DiskFreeGB: 90}, f.do(ctx, "host", "")
 }
+func (f *fakeAPI) Bundle(ctx context.Context, id string) error { return f.do(ctx, "bundle", id) }
+func (f *fakeAPI) Download(ctx context.Context, id, method string, h http.Header) (*http.Response, error) {
+	if err := f.do(ctx, "download", id); err != nil {
+		return nil, err
+	}
+	r := httptest.NewRequest(method, "/", nil)
+	r.Header = h
+	w := httptest.NewRecorder()
+	w.Header().Set("X-Agent", "內部")
+	http.ServeContent(w, r, "x.zip", time.Unix(1000, 0), strings.NewReader("0123456789"))
+	return w.Result(), nil
+}
 func (f *fakeAPI) Logs(ctx context.Context, id string, _ int) (io.ReadCloser, error) {
 	if err := f.do(ctx, "logs", id); err != nil {
 		return nil, err
@@ -878,5 +890,42 @@ func TestStatusPage(t *testing.T) {
 	s.h.Sample(context.Background(), time.Now().Add(-time.Hour))
 	if m := s.ok("", "GET", "/api/status/one", ""); m["state"] != "unknown" {
 		t.Error("太久沒更新就說不知道：", m["state"])
+	}
+}
+
+func TestBundle(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.approve("bob")
+	id := s.create("amy", "one")
+	path := "/api/servers/" + id + "/bundle"
+	s.ok("amy", "POST", path, `{}`)
+	if !slices.Contains(s.api.seen(), "bundle "+id) {
+		t.Error(s.api.seen())
+	}
+	r := s.req("amy", "GET", path, "")
+	r.Header.Set("Range", "bytes=2-4")
+	w := httptest.NewRecorder()
+	s.h.ServeHTTP(w, r)
+	h := w.Header()
+	if w.Code != 206 || w.Body.String() != "234" || h.Get("Content-Range") != "bytes 2-4/10" || h.Get("Content-Type") != "application/zip" {
+		t.Error("要能接著下載：", w.Code, w.Body, h)
+	}
+	if !strings.HasPrefix(h.Get("Content-Disposition"), `attachment; filename="one-`) || h.Get("Cache-Control") != "private, no-store" || h.Get("X-Agent") != "" {
+		t.Error(h)
+	}
+	for _, m := range []string{"GET", "POST"} {
+		if c, _ := s.call("bob", m, path, `{}`); c != 404 {
+			t.Error("別人不能拿：", m, c)
+		}
+		if c, _ := s.call("", m, path, `{}`); c != 401 {
+			t.Error("要登入：", m, c)
+		}
+	}
+	s.api.mu.Lock()
+	s.api.st[id] = spec.Status{ID: id, State: "running", Bundle: &spec.Bundle{State: "ready", Size: 10, At: 5}}
+	s.api.mu.Unlock()
+	if b, _ := s.ok("amy", "GET", "/api/servers/"+id, "")["bundle"].(map[string]any); b["state"] != "ready" || b["size"] != 10.0 {
+		t.Error(b)
 	}
 }

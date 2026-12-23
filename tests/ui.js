@@ -153,6 +153,13 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByRole('button', { name: '複製狀態頁連結' }).click();
     check(await p.evaluate(() => navigator.clipboard.readText()) === `${base}/#/status/${name}`, size + '｜複製得到狀態頁連結');
     await open1.close();
+    await p.getByRole('button', { name: '打包整台' }).click();
+    await p.getByText('打包中').waitFor();
+    await look(p, '18 打包中');
+    const got = p.waitForEvent('download', { timeout: 15000 });
+    await p.getByRole('link', { name: /下載（1.24 GB）/ }).click({ timeout: 12000 });
+    check(new RegExp(`^${name}-\\d{8}\\.zip$`).test((await got).suggestedFilename()), size + '｜下載到的檔名');
+    await look(p, '19 可以下載');
     await p.getByLabel('知道網址的人').check();
     await p.getByLabel(/遊戲裡的管理者/).fill('');
     await p.getByRole('button', { name: '儲存' }).click();

@@ -64,6 +64,17 @@ type Status struct {
 	Check      string   `json:"check"` // 上次每 5 分鐘的連線測試：ok、fail；空的是沒有測
 	CheckMS    int      `json:"check_ms"`
 	CheckedAt  int64    `json:"checked_at"`
+	Bundle     *Bundle  `json:"bundle"` // 打包下載；沒打包過是 null
+}
+
+// Bundle 是打包下載的進度。
+type Bundle struct {
+	State   string `json:"state"` // packing、ready、error
+	Percent int    `json:"percent"`
+	Size    int64  `json:"size"`
+	At      int64  `json:"at"`
+	Until   int64  `json:"until"` // 留到什麼時候
+	Error   string `json:"error"`
 }
 
 // Access 是誰可以進來。

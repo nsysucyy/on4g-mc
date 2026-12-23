@@ -169,7 +169,7 @@ func (s *Store) Auto() (Auto, error) { return readAuto(s.db) }
 func readAuto(q interface {
 	QueryRow(string, ...any) *sql.Row
 }) (Auto, error) {
-	a := Auto{Quota: Quota{Servers: 1, MemMB: 4096, DiskGB: 15, CPU: 2}} // 還沒設過：關著，先填一個小的
+	a := Auto{Quota: Quota{Servers: 1, MemMB: 6144, DiskGB: 10, CPU: 2}} // 還沒設過：關著，先填中型模組包夠用的大小
 	var v string
 	err := q.QueryRow(`SELECT value FROM settings WHERE key='auto'`).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {

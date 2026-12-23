@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"archive/zip"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -118,6 +120,8 @@ type fakeDisk struct {
 	mu            sync.Mutex
 	live, trashed []string
 	mounts        int
+	data          string // Mount 給的資料夾
+	free          int
 	onTrash       func()
 }
 
@@ -127,7 +131,13 @@ func (f *fakeDisk) Create(id string, _ int) (string, error) {
 	f.live = append(f.live, id)
 	return "/data/" + id, nil
 }
-func (f *fakeDisk) Mount(id string) (string, error) { f.mounts++; return "/data/" + id, nil }
+func (f *fakeDisk) Mount(id string) (string, error) {
+	f.mounts++
+	if f.data != "" {
+		return f.data, nil
+	}
+	return "/data/" + id, nil
+}
 func (f *fakeDisk) Trash(id string) error {
 	if f.onTrash != nil {
 		f.onTrash()
@@ -139,7 +149,7 @@ func (f *fakeDisk) Trash(id string) error {
 	return nil
 }
 func (f *fakeDisk) Purge(time.Time) ([]string, error) { return nil, nil }
-func (f *fakeDisk) FreeGB() int                       { return 100 }
+func (f *fakeDisk) FreeGB() int                       { return cmp.Or(f.free, 100) }
 
 type world struct {
 	a      *Agent
@@ -787,5 +797,111 @@ func TestCheck(t *testing.T) {
 	now = now.Add(5 * time.Minute)
 	if st := get(); st.Check != "" {
 		t.Error("主人關機不算連不上：", st.Check)
+	}
+}
+
+func (w *world) bundle(t *testing.T, id string) *spec.Bundle {
+	t.Helper()
+	for range 400 {
+		l, err := w.a.List(ctx)
+		must(t, err)
+		if b := l[id].Bundle; b == nil || b.State != "packing" {
+			return b
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("一直在打包")
+	return nil
+}
+
+func TestBundle(t *testing.T) {
+	w := setup(t)
+	data := t.TempDir()
+	w.k.data = data
+	must(t, os.WriteFile(filepath.Join(data, "level.dat"), []byte("世界"), 0o644))
+	a := sv("a", "one", 2048)
+	must(t, w.a.Create(ctx, a))
+	w.d.lines = nil
+
+	// 關著的：直接打包，不用下指令
+	must(t, w.a.Bundle(ctx, a.ID))
+	b := w.bundle(t, a.ID)
+	if b == nil || b.State != "ready" || b.Size == 0 || b.At == 0 || len(w.d.lines) != 0 {
+		t.Fatalf("%+v %q", b, w.d.lines)
+	}
+	f, _, err := w.a.OpenBundle(a.ID)
+	must(t, err)
+	st, _ := f.Stat()
+	z, err := zip.NewReader(f, st.Size())
+	must(t, err)
+	names := []string{}
+	for _, x := range z.File {
+		names = append(names, x.Name)
+	}
+	f.Close()
+	if !slices.Contains(names, "one/level.dat") || !slices.Contains(names, "one/怎麼開.txt") {
+		t.Error(names)
+	}
+
+	// 開著的：先停止寫入、存檔，打包完再恢復
+	must(t, w.a.Start(ctx, a.ID))
+	w.d.set(a.ID, dock.Info{Exists: true, Running: true, Health: "healthy", StartedAt: time.Now().Unix()})
+	must(t, w.a.Bundle(ctx, a.ID))
+	if b := w.bundle(t, a.ID); b.State != "ready" {
+		t.Fatalf("%+v", b)
+	}
+	if want := []string{"save-off", "save-all flush", "save-on"}; !slices.Equal(w.d.lines, want) {
+		t.Errorf("%q", w.d.lines)
+	}
+
+	// 打包失敗也一定要恢復寫入
+	w.d.lines, w.k.data = nil, filepath.Join(data, "沒有")
+	must(t, w.a.Bundle(ctx, a.ID))
+	if b := w.bundle(t, a.ID); b.State != "error" || b.Error == "" || strings.Contains(b.Error, data) {
+		t.Errorf("%+v", b)
+	}
+	if !slices.Contains(w.d.lines, "save-on") {
+		t.Errorf("沒有恢復寫入 %q", w.d.lines)
+	}
+	w.k.data = data
+
+	// 空間不夠
+	w.k.free = 1
+	must(t, w.a.Bundle(ctx, a.ID))
+	if b := w.bundle(t, a.ID); b.State != "error" || !strings.Contains(b.Error, "空間") {
+		t.Errorf("%+v", b)
+	}
+	w.k.free = 0
+
+	// 主機程式在打包時當掉：下次啟動要恢復寫入
+	w.a.mu.Lock()
+	w.a.recs[a.ID].Quiet = true
+	must(t, w.a.save())
+	w.a.mu.Unlock()
+	w.d.lines = nil
+	w.open(t)
+	w.a.Drain()
+	if !slices.Equal(w.d.lines, []string{"save-on"}) || w.a.recs[a.ID].Quiet {
+		t.Errorf("%q", w.d.lines)
+	}
+
+	// 放一天就清掉；刪除伺服器時一起清
+	must(t, w.a.Bundle(ctx, a.ID))
+	w.bundle(t, a.ID)
+	w.a.purgeBundles(time.Now().Add(23 * time.Hour))
+	if b := w.bundle(t, a.ID); b == nil {
+		t.Error("還沒過期")
+	}
+	w.a.purgeBundles(time.Now().Add(25 * time.Hour))
+	if b := w.bundle(t, a.ID); b != nil {
+		t.Errorf("過期了 %+v", b)
+	}
+	must(t, w.a.Bundle(ctx, a.ID))
+	must(t, w.a.Delete(ctx, a.ID))
+	if l, _ := filepath.Glob(filepath.Join(w.cfg.Root, "bundle", "*")); len(l) != 0 {
+		t.Error("刪除後還留著 ", l)
+	}
+	if _, _, err := w.a.OpenBundle(a.ID); !errors.Is(err, agentclient.ErrNotFound) {
+		t.Error(err)
 	}
 }

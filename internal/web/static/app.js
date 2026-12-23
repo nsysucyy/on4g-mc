@@ -67,9 +67,9 @@ function land(seed, state, started) {
   return c;
 }
 
-function meter(label, used, max, text) {
+function meter(label, used, max, text, calm) {
   const n = max > 0 ? Math.min(10, Math.ceil(used / max * 10)) : 0;
-  return h('div', { class: 'meter' + (used / max > .9 ? ' hot' : '') }, h('b', {}, label),
+  return h('div', { class: 'meter' + (!calm && used / max > .9 ? ' hot' : '') }, h('b', {}, label),
     h('div', { class: 'bar', 'aria-hidden': 'true' }, Array.from({ length: 10 }, (_, i) => h('i', { class: i < n ? 'on' : '' }))),
     h('span', {}, text));
 }
@@ -325,7 +325,7 @@ function serverPage(id) {
   const act = (name, text, cls) => h('button', { type: 'button', class: cls, onclick: e => busy(e.target, async () => { await api(`/servers/${id}/${name}`, {}); await load(); }) }, text);
   // 每一塊只在內容變了才換，不然每次更新都會搶走鍵盤焦點和選取的文字
   const slot = cls => { const e = h('div', { class: cls }); let key; return [e, (k, make) => { if (k !== key) { key = k; e.replaceChildren(...[make()].flat(9).filter(Boolean)); } }]; };
-  const [artBox, setArt] = slot(), [titleBox, setTitle] = slot(), [addrBox, setAddr] = slot(), [info, setInfo] = slot('info'), [acts, setActs] = slot();
+  const [artBox, setArt] = slot(), [titleBox, setTitle] = slot(), [addrBox, setAddr] = slot(), [info, setInfo] = slot('info'), [acts, setActs] = slot(), [packBox, setPack] = slot('access');
   hero.append(artBox, h('div', { class: 'under' }, titleBox, addrBox, info, acts));
   let built = false;
   const load = async () => {
@@ -352,6 +352,14 @@ function serverPage(id) {
     setActs(v.state + off, () => v.state !== 'suspended' && v.state !== 'unknown' && v.state !== 'stopping' && h('div', { class: 'row' },
         off ? act('start', '開機') : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));
     line.disabled = sendBtn.disabled = v.state !== 'running';
+    const b = v.bundle, packIt = (text, cls) => h('button', { type: 'button', class: cls, disabled: v.state === 'suspended' || v.state === 'installing', onclick: e => busy(e.target, async () => { await api(`/servers/${id}/bundle`, {}); await load(); }) }, text);
+    setPack(JSON.stringify([b, v.state === 'suspended', v.state === 'installing']), () => [h('h2', {}, '打包下載'),
+      h('p', { class: 'hint' }, '整台伺服器壓成一個 zip，世界、模組、設定都在裡面。開著也能打包，不會中斷遊戲。'),
+      !b ? h('div', { class: 'row' }, packIt('打包整台'))
+        : b.state === 'packing' ? [meter('打包中', b.percent, 100, b.percent + '%', true), h('p', { class: 'note' }, '可以先離開，好了再回來下載。')]
+          : b.state === 'error' ? [h('p', { class: 'alert', role: 'alert' }, b.error), h('div', { class: 'row' }, packIt('再試一次'))]
+            : [h('div', { class: 'row' }, h('a', { class: 'btn', href: `/api/servers/${id}/bundle`, download: '' }, `下載（${size(b.size)}）`), packIt('重新打包', 'quiet')),
+              h('p', { class: 'hint' }, `${when(b.at)} 打包的，留到 ${when(b.until)}。檔案大，建議用 Wi-Fi 下載。`)]]);
     if (!built) {
       built = true;
       const row = (k, t) => [h('dt', {}, k), h('dd', {}, t)];
@@ -364,7 +372,7 @@ function serverPage(id) {
         catch (x) { pub.checked = !pub.checked; toast(x.message); }
         pub.disabled = false;
       } });
-      setBox.prepend(h('div', { class: 'access' }, h('div', { class: 'agree' }, pub, h('label', { for: 'public' }, '公開狀態頁，不用登入就能看'))));
+      setBox.prepend(packBox, h('div', { class: 'access' }, h('div', { class: 'agree' }, pub, h('label', { for: 'public' }, '公開狀態頁，不用登入就能看'))));
       const [box, value] = accessFields(v), err = h('p', { class: 'alert', role: 'alert', hidden: true });
       setBox.prepend(h('form', { class: 'access', noValidate: true, onsubmit: e => {
         e.preventDefault();
@@ -469,7 +477,7 @@ function remove(v) {
 }
 
 // ---- 管理
-const DID = { public: '改狀態頁', auto: '自動核准', setauto: '改自動核准', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
+const DID = { bundle: '打包', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改自動核准', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };

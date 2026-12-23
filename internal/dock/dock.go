@@ -27,9 +27,10 @@ const (
 	Bridge  = "br-mc"
 	Subnet  = "10.231.0.0/24"
 	Gateway = "10.231.0.1"
-	image   = "itzg/minecraft-server:2026.12.1-"
 	label   = "on4g-mc.id"
 	base    = "http://docker/v1.44"
+
+	Image = "itzg/minecraft-server:2026.12.1-" // 後面接 Java 版本
 )
 
 type Info struct {
@@ -138,7 +139,7 @@ func ContainerJSON(sv spec.Server, ip, dataDir string) map[string]any {
 	java, _ := spec.JavaTag(sv.Version)
 	mem := int64(sv.MemMB) << 20
 	return map[string]any{
-		"Image":       image + java,
+		"Image":       Image + java,
 		"User":        fmt.Sprintf("%d:%d", UID, UID),
 		"Env":         sv.Env(),
 		"Labels":      map[string]string{label: sv.ID},

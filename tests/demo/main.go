@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,7 @@ type box struct {
 	started time.Time
 	state   string
 	lines   []string
+	packed  time.Time
 }
 
 type fake struct {
@@ -132,6 +134,11 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 			st.Reason = "沒有這個遊戲版本可以裝，換一個版本試試"
 			st.LastLines = []string{"[init] Resolving type given FORGE", "ERROR : Minecraft version 1.20.99 not available from Forge", "[init] [ERROR] Failed to install Forge"}
 		}
+		if n := time.Since(b.packed); n < 3*time.Second {
+			st.Bundle = &spec.Bundle{State: "packing", Percent: int(n.Seconds() * 33)}
+		} else if !b.packed.IsZero() {
+			st.Bundle = &spec.Bundle{State: "ready", Size: 1_240_000_000, At: b.packed.Unix(), Until: b.packed.Add(24 * time.Hour).Unix()}
+		}
 		out[id] = st
 	}
 	return out, nil
@@ -173,6 +180,18 @@ func (f *fake) Command(_ context.Context, id, line string) (string, error) {
 		b.lines = append(b.lines, "[19:53:02] [Server thread/INFO]: 執行 "+line)
 		return nil
 	})
+}
+
+func (f *fake) Bundle(_ context.Context, id string) error {
+	return f.with(id, func(b *box) error { b.packed = time.Now(); return nil })
+}
+
+func (f *fake) Download(_ context.Context, id, method string, h http.Header) (*http.Response, error) {
+	r := httptest.NewRequest(method, "/", nil)
+	r.Header = h
+	w := httptest.NewRecorder()
+	http.ServeContent(w, r, "x.zip", time.Now(), strings.NewReader("假的壓縮檔"))
+	return w.Result(), nil
 }
 
 func (f *fake) SetAccess(_ context.Context, id string, ac spec.Access) (live bool, err error) {

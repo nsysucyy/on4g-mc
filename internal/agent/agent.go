@@ -62,6 +62,7 @@ type record struct {
 	Drop      bool        `json:"drop"`      // 建立或刪除做到一半；下次啟動時清掉
 	Tries     int         `json:"tries"`     // 失敗後自動重試了幾次
 	Stale     bool        `json:"stale"`     // 設定改過，下次開機要重建容器
+	Quiet     bool        `json:"quiet"`     // 打包中，遊戲暫停寫入硬碟
 	Answered  bool        `json:"answered"`  // 回答過「幾個人在玩」
 
 	rev int // 每次開關機加一，查狀態時用來發現「查到一半變了」
@@ -86,11 +87,13 @@ type Agent struct {
 	disk sync.Mutex     // 建硬碟一次一個，剩餘空間才算得準
 	bg   sync.WaitGroup // 背景的關機和重開
 
-	mu   sync.Mutex // 保護以下全部；算記憶體總額和開機要在同一把鎖內
-	recs map[string]*record
-	busy map[string]string // 正在建立、關機、重開或刪除的，值是要顯示的狀態
-	hold map[string]bool   // busy 之中，關完還要再開的
-	use  map[string]usage
+	mu     sync.Mutex // 保護以下全部；算記憶體總額和開機要在同一把鎖內
+	recs   map[string]*record
+	busy   map[string]string // 正在建立、關機、重開或刪除的，值是要顯示的狀態
+	hold   map[string]bool   // busy 之中，關完還要再開的
+	use    map[string]usage
+	job    *job              // 正在打包的
+	failed map[string]string // 上次打包失敗的原因
 }
 
 func New(ctx context.Context, cfg Config, d Docker, k Disks) (*Agent, error) {
@@ -101,7 +104,7 @@ func New(ctx context.Context, cfg Config, d Docker, k Disks) (*Agent, error) {
 		cfg.Retry = 5 * time.Second
 	}
 	a := &Agent{cfg: cfg, d: d, k: k, boot: bootTime(), now: time.Now, recs: map[string]*record{},
-		busy: map[string]string{}, hold: map[string]bool{}, use: map[string]usage{}}
+		busy: map[string]string{}, hold: map[string]bool{}, use: map[string]usage{}, failed: map[string]string{}}
 	b, err := os.ReadFile(a.file())
 	if err == nil {
 		err = json.Unmarshal(b, &a.recs)
@@ -123,6 +126,7 @@ func New(ctx context.Context, cfg Config, d Docker, k Disks) (*Agent, error) {
 			log.Printf("%s 掛載失敗：%v", id, err) // 其他台照常
 		}
 	}
+	a.resume()
 	return a, a.writeRoutes()
 }
 
@@ -250,6 +254,7 @@ func (a *Agent) build(ctx context.Context, r *record) error {
 
 // clear 收掉容器、硬碟和紀錄。沒收乾淨就留著紀錄，之後可以再刪一次。
 func (a *Agent) clear(ctx context.Context, id string) error {
+	a.dropBundle(id)
 	err := a.d.Remove(ctx, id)
 	if err == nil {
 		err = a.k.Trash(id)
@@ -432,7 +437,14 @@ func (a *Agent) halt(id string, again bool) error {
 }
 
 // Drain 等背景的關機和重開做完，結束程式前呼叫。
-func (a *Agent) Drain() { a.bg.Wait() }
+func (a *Agent) Drain() {
+	a.mu.Lock()
+	if a.job != nil {
+		a.job.cancel()
+	}
+	a.mu.Unlock()
+	a.bg.Wait()
+}
 
 // Delete 等遊戲關好才刪；硬碟進垃圾桶，7 天後才真的刪。
 func (a *Agent) Delete(ctx context.Context, id string) error {
@@ -473,14 +485,14 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 			a.mu.Unlock()
 			return st, false, false, nil
 		}
-		r, busy, use := *p, a.busy[id], a.use[id]
+		r, busy, use, b := *p, a.busy[id], a.use[id], a.bundleOf(id)
 		a.mu.Unlock()
 
 		i, err := a.d.Inspect(ctx, id)
 		if err != nil {
 			return st, false, false, err
 		}
-		st = spec.Status{ID: id, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
+		st = spec.Status{ID: id, Bundle: b, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
 		if i.Running {
 			st.StartedAt, st.MemUsedMB, st.CPUPercent = i.StartedAt, use.MemMB, use.CPU
 			st.NetRx, st.NetTx = use.Rx, use.Tx
@@ -800,6 +812,7 @@ func (a *Agent) Run(ctx context.Context) {
 		case <-sample.C:
 			a.Sample(ctx)
 		case <-purge.C:
+			a.purgeBundles(time.Now())
 			if ids, err := a.k.Purge(time.Now()); err != nil || len(ids) > 0 {
 				log.Printf("清垃圾桶：%v %v", ids, err)
 			}

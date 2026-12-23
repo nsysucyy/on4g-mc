@@ -95,6 +95,29 @@ def ping(host):
         return None
 
 
+def bundle(name, running):
+    """整台打包下載：開著也能打包，打包完遊戲要恢復寫入"""
+    import io, zipfile
+    p, t = f"/api/servers/{ids[name]}", time.time()
+    api("amy", p + "/bundle", {})
+    while (b := api("amy", p)[1]["bundle"] or {}).get("state") == "packing" and time.time() - t < 90:
+        time.sleep(.5)
+    check(b.get("state") == "ready", f"{name} 打包好了，{time.time() - t:.0f} 秒 {b}")
+    def get(**h):
+        with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18113" + p + "/bundle", headers={"Cookie": "on4g_sso=amy"} | h)) as r:
+            return r.status, r.read()
+    code, z = get()
+    code2, part = get(Range="bytes=100-199")
+    f = zipfile.ZipFile(io.BytesIO(z))
+    names = f.namelist()
+    check(code == 200 and len(z) == b["size"] and f.testzip() is None and f"{name}/world/level.dat" in names and f"{name}/怎麼開.txt" in names, f"{name} 下載的 zip 完整，{len(names)} 個檔案、{len(z) >> 20} MB")
+    check(code2 == 206 and part == z[100:200], "斷線可以接著下載")
+    check(not any("rcon-cli" in n for n in names), "不含遠端控制的密碼檔")
+    if running:
+        r = api("amy", p + "/command", {"line": "save-on"})[1]["output"]
+        check("already" in r.lower(), f"{name} 打包完有恢復寫入：{r}")
+
+
 def whitelist():
     """白名單可以關掉、再打開、換人，重開後都還在"""
     def prop(name):
@@ -165,6 +188,7 @@ try:
                 break
             time.sleep(3)
         check(c == 200 and r["state"] == "running" and (r["online"], r["max"]) == (0, 20) and r["hours"][-1]["up"] and r["check"] == "ok" and r["days"][-1]["rx"] > 1e6 and r["days"][-1]["tests"] >= 1, f"狀態頁 {name} 測試 {r.get('check')} {r.get('check_ms')} ms、收進 {r['days'][-1]['rx'] // 1000000} MB {r.get('state')} {r.get('online')}/{r.get('max')}")
+    bundle("mid", True)
     idle = [socket.create_connection(("127.0.0.1", 25570)) for _ in range(12)]  # 有人掃 port
     t = time.time()
     check(ping(name + ".mc.onlte.com") == name and time.time() - t < 2, f"旁邊有 12 個閒置連線，照樣馬上連到（{time.time() - t:.1f} 秒）")

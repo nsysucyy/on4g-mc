@@ -25,6 +25,9 @@ type API interface {
 	Host(ctx context.Context) (spec.Host, error)
 	Logs(ctx context.Context, id string, tail int) (io.ReadCloser, error) // 會一直跟著新的輸出
 	Command(ctx context.Context, id, line string) (string, error)
+	Bundle(ctx context.Context, id string) error // 開始打包就回來，進度看 Status.Bundle
+	// Download 拿打包好的檔案，h 是要一起帶過去的標頭（Range 等）。用完要關 Body。
+	Download(ctx context.Context, id, method string, h http.Header) (*http.Response, error)
 	SetAccess(ctx context.Context, id string, ac spec.Access) (live bool, err error) // live：已經生效，不用重開
 }
 
@@ -50,6 +53,10 @@ func New(sock string) *Client {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in any) (*http.Response, error) {
+	return c.send(ctx, method, path, in, nil)
+}
+
+func (c *Client) send(ctx context.Context, method, path string, in any, h http.Header) (*http.Response, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -62,11 +69,14 @@ func (c *Client) do(ctx context.Context, method, path string, in any) (*http.Res
 	if err != nil {
 		return nil, err
 	}
+	if h != nil {
+		req.Header = h
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, errors.Join(ErrDown, err)
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		defer resp.Body.Close()
 		var e struct{ Error, Code string }
 		if json.NewDecoder(resp.Body).Decode(&e) != nil || e.Error == "" {
@@ -133,4 +143,12 @@ func (c *Client) SetAccess(ctx context.Context, id string, ac spec.Access) (bool
 	var out struct{ Live bool }
 	err := c.call(ctx, "POST", one(id, "/access"), ac, &out)
 	return out.Live, err
+}
+
+func (c *Client) Bundle(ctx context.Context, id string) error {
+	return c.call(ctx, "POST", one(id, "/bundle"), nil, nil)
+}
+
+func (c *Client) Download(ctx context.Context, id, method string, h http.Header) (*http.Response, error) {
+	return c.send(ctx, method, one(id, "/bundle"), nil, h)
 }
