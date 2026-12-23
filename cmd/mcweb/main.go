@@ -39,7 +39,9 @@ func main() {
 		Origin:  env("MC_ORIGIN", "https://mc.on4g.org"),
 		Allow:   strings.Split(env("MC_ALLOW", "192.168.8.1,192.168.8.200,127.0.0.1"), ","),
 		Outbox:  env("MC_OUTBOX", "/var/lib/on4g-mc/outbox"),
-		Recheck: time.Minute,
+		Recheck: 25 * time.Second, // 加上身分快取 30 秒，登出後一分鐘內會斷
+		Wait:    10 * time.Second,
+		Done:    ctx.Done(),
 	}, db, agentclient.New(env("MC_SOCK", "/run/on4g-mc/agent.sock")),
 		sso.New(env("SSO_ME_URL", "http://192.168.8.1:8088/api/internal/sso-me")))
 
@@ -54,11 +56,19 @@ func main() {
 		}
 	}()
 	srv := &http.Server{Addr: env("MC_BIND", "192.168.8.200:8013"), Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	go func() { <-ctx.Done(); srv.Close() }()
+	closed := make(chan bool)
+	go func() { // 做到一半的事（例如建立伺服器）先做完再結束
+		<-ctx.Done()
+		c, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		srv.Shutdown(c)
+		close(closed)
+	}()
 	log.Print("mcweb 就緒 ", srv.Addr)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Print(err)
 		db.Close()
 		os.Exit(1)
 	}
+	<-closed
 }

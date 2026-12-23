@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +56,10 @@ type record struct {
 	IP        string      `json:"ip"`
 	Installed bool        `json:"installed"` // 至少成功開起來過一次
 	Halted    bool        `json:"halted"`    // 是使用者自己關的
+	Drop      bool        `json:"drop"`      // 建立或刪除做到一半；下次啟動時清掉
+	Tries     int         `json:"tries"`     // 失敗後自動重試了幾次
+
+	rev int // 每次開關機加一，查狀態時用來發現「查到一半變了」
 }
 
 type usage struct {
@@ -67,10 +73,13 @@ type Agent struct {
 	k    Disks
 	boot time.Time
 
+	disk sync.Mutex     // 建硬碟一次一個，剩餘空間才算得準
+	bg   sync.WaitGroup // 背景的關機和重開
+
 	mu   sync.Mutex // 保護以下全部；算記憶體總額和開機要在同一把鎖內
 	recs map[string]*record
-	busy map[string]bool // 正在背景關機或重開；重開中的也佔著記憶體
-	hold map[string]bool // busy 之中，關完還要再開的
+	busy map[string]string // 正在建立、關機、重開或刪除的，值是要顯示的狀態
+	hold map[string]bool   // busy 之中，關完還要再開的
 	use  map[string]usage
 }
 
@@ -79,7 +88,7 @@ func New(ctx context.Context, cfg Config, d Docker, k Disks) (*Agent, error) {
 		return nil, errors.New("沒有設定 MC_POOL_MB（遊戲可用的記憶體總額）")
 	}
 	a := &Agent{cfg: cfg, d: d, k: k, boot: bootTime(), recs: map[string]*record{},
-		busy: map[string]bool{}, hold: map[string]bool{}, use: map[string]usage{}}
+		busy: map[string]string{}, hold: map[string]bool{}, use: map[string]usage{}}
 	b, err := os.ReadFile(a.file())
 	if err == nil {
 		err = json.Unmarshal(b, &a.recs)
@@ -90,7 +99,13 @@ func New(ctx context.Context, cfg Config, d Docker, k Disks) (*Agent, error) {
 	if err := d.EnsureNetwork(ctx); err != nil {
 		return nil, fmt.Errorf("建立網段失敗：%w", err)
 	}
-	for id := range a.recs {
+	for id, r := range a.recs {
+		if r.Drop {
+			if err := a.clear(ctx, id); err != nil {
+				log.Printf("%s 上次沒做完，這次也沒清乾淨：%v", id, err)
+			}
+			continue
+		}
 		if _, err := k.Mount(id); err != nil {
 			log.Printf("%s 掛載失敗：%v", id, err) // 其他台照常
 		}
@@ -126,6 +141,9 @@ func (a *Agent) save() error {
 func (a *Agent) writeRoutes() error {
 	m := map[string]string{}
 	for _, r := range a.recs {
+		if r.Drop {
+			continue
+		}
 		m[r.Server.Name] = r.IP + ":25565"
 	}
 	if err := routes.Write(a.cfg.Routes, m); err != nil {
@@ -153,42 +171,84 @@ func (a *Agent) freeIP() (string, error) {
 	return "", spec.Say("伺服器數量到上限了")
 }
 
-func (a *Agent) Create(ctx context.Context, sv spec.Server) (err error) {
+// Create 先記下來才動手，中途被砍掉的話下次啟動會清掉。慢的部分不佔鎖。
+func (a *Agent) Create(ctx context.Context, sv spec.Server) error {
 	if err := sv.Validate(); err != nil {
 		return err
 	}
 	if sv.MemMB > a.cfg.PoolMB {
 		return spec.Say("主機最多只能給遊戲 %.1f GB 記憶體", float64(a.cfg.PoolMB)/1024)
 	}
+	r, err := a.reserve(sv)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute) // 對方斷線也要做完
+	defer cancel()
+	if err = a.build(ctx, r); err == nil {
+		a.mu.Lock()
+		r.Drop = false
+		r.rev++
+		if err = errors.Join(a.save(), a.writeRoutes()); err == nil {
+			delete(a.busy, sv.ID)
+			a.mu.Unlock()
+			return nil
+		}
+		r.Drop = true
+		a.mu.Unlock()
+	}
+	if e := a.clear(context.WithoutCancel(ctx), sv.ID); e != nil {
+		log.Printf("%s 建立失敗後清理不完全：%v", sv.ID, e)
+	}
+	return err
+}
+
+func (a *Agent) reserve(sv spec.Server) (*record, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, r := range a.recs {
 		if id == sv.ID || r.Server.Name == sv.Name {
-			return spec.Say("這個名字有人用了")
+			return nil, spec.Say("這個名字有人用了")
 		}
 	}
 	ip, err := a.freeIP()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	dir, err := a.k.Create(sv.ID, sv.DiskGB)
+	r := &record{Server: sv, IP: ip, Drop: true}
+	a.recs[sv.ID] = r
+	if err := a.save(); err != nil {
+		delete(a.recs, sv.ID)
+		return nil, err
+	}
+	a.busy[sv.ID] = "installing"
+	return r, nil
+}
+
+func (a *Agent) build(ctx context.Context, r *record) error {
+	a.disk.Lock()
+	dir, err := a.k.Create(r.Server.ID, r.Server.DiskGB)
+	a.disk.Unlock()
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err == nil {
-			return
-		}
-		undo := context.WithoutCancel(ctx) // 就算對方斷線也要清乾淨
-		delete(a.recs, sv.ID)
-		if e := errors.Join(a.d.Remove(undo, sv.ID), a.k.Trash(sv.ID), a.save(), a.writeRoutes()); e != nil {
-			log.Printf("%s 建立失敗後清理不完全：%v", sv.ID, e)
-		}
-	}()
-	if err := a.d.Create(ctx, sv, ip, dir); err != nil {
+	return a.d.Create(ctx, r.Server, r.IP, dir)
+}
+
+// clear 收掉容器、硬碟和紀錄。沒收乾淨就留著紀錄，之後可以再刪一次。
+func (a *Agent) clear(ctx context.Context, id string) error {
+	err := a.d.Remove(ctx, id)
+	if err == nil {
+		err = a.k.Trash(id)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.busy, id)
+	if err != nil {
 		return err
 	}
-	a.recs[sv.ID] = &record{Server: sv, IP: ip}
+	delete(a.recs, id)
+	delete(a.use, id)
 	return errors.Join(a.save(), a.writeRoutes())
 }
 
@@ -197,25 +257,47 @@ func (a *Agent) get(id string) (*record, error) {
 	if r == nil {
 		return nil, agentclient.ErrNotFound
 	}
-	if a.busy[id] {
+	if a.busy[id] != "" {
 		return nil, agentclient.ErrBusy
 	}
 	return r, nil
 }
 
-// usedMB 要在鎖內呼叫。except 是正要開的那台。
-func (a *Agent) usedMB(ctx context.Context, except string) (int, error) {
-	sum := 0
+const dropped = "建立或刪除只做到一半，請再按一次刪除"
+
+// usable 是可以開關機的伺服器。
+func (a *Agent) usable(id string) (*record, error) {
+	r, err := a.get(id)
+	if err == nil && r.Drop {
+		return nil, spec.Say(dropped)
+	}
+	return r, err
+}
+
+type slot struct {
+	r    record
+	hold bool
+}
+
+// slots 要在鎖內呼叫。except 是正要開的那台。
+func (a *Agent) slots(except string) (out []slot) {
 	for id, r := range a.recs {
-		if id == except {
-			continue
+		if id != except {
+			out = append(out, slot{*r, a.hold[id]})
 		}
-		i, err := a.d.Inspect(ctx, id)
+	}
+	return
+}
+
+func (a *Agent) usedMB(ctx context.Context, l []slot) (int, error) {
+	sum := 0
+	for _, s := range l {
+		i, err := a.d.Inspect(ctx, s.r.Server.ID)
 		if err != nil {
 			return 0, err
 		}
-		if i.Running || a.hold[id] {
-			sum += r.Server.MemMB
+		if i.Running || s.hold || a.again(&s.r, i) {
+			sum += s.r.Server.MemMB
 		}
 	}
 	return sum, nil
@@ -224,11 +306,12 @@ func (a *Agent) usedMB(ctx context.Context, except string) (int, error) {
 func (a *Agent) Start(ctx context.Context, id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r, err := a.get(id)
+	r, err := a.usable(id)
 	if err != nil {
 		return err
 	}
-	return a.start(ctx, r)
+	r.Tries = 0
+	return a.start(context.WithoutCancel(ctx), r)
 }
 
 func (a *Agent) start(ctx context.Context, r *record) error {
@@ -237,7 +320,7 @@ func (a *Agent) start(ctx context.Context, r *record) error {
 	if err != nil || i.Running {
 		return err
 	}
-	used, err := a.usedMB(ctx, id)
+	used, err := a.usedMB(ctx, a.slots(id))
 	if err != nil {
 		return err
 	}
@@ -257,7 +340,39 @@ func (a *Agent) start(ctx context.Context, r *record) error {
 		return err
 	}
 	r.Halted = false
+	r.rev++
 	return a.save()
+}
+
+// rebooted：這台最後一次開是在主機上次重開之前，所以是斷電或重開機，不是伺服器的錯。
+func (a *Agent) rebooted(i dock.Info) bool { return time.Unix(i.StartedAt, 0).Before(a.boot) }
+
+func tries(r *record, i dock.Info) int {
+	if r.Installed && i.FinishedAt-i.StartedAt > 600 {
+		return 0 // 好好跑了一陣子才當掉，重新算
+	}
+	return r.Tries
+}
+
+// again：剛剛失敗，還要自動再試（最多兩次）。
+func (a *Agent) again(r *record, i dock.Info) bool {
+	return i.Exists && !i.Running && i.StartedAt > 0 && i.ExitCode != 0 &&
+		!r.Halted && !r.Drop && !a.rebooted(i) && tries(r, i) < 2
+}
+
+func (a *Agent) retry(ctx context.Context, id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r, err := a.usable(id)
+	if err != nil {
+		return err
+	}
+	i, err := a.d.Inspect(ctx, id)
+	if err != nil || !a.again(r, i) {
+		return err
+	}
+	r.Tries = tries(r, i) + 1
+	return a.start(ctx, r)
 }
 
 func (a *Agent) Stop(ctx context.Context, id string) error    { return a.halt(id, false) }
@@ -267,12 +382,12 @@ func (a *Agent) Restart(ctx context.Context, id string) error { return a.halt(id
 func (a *Agent) halt(id string, again bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r, err := a.get(id)
+	r, err := a.usable(id)
 	if err != nil {
 		return err
 	}
-	a.busy[id], a.hold[id] = true, again
-	go func() {
+	a.busy[id], a.hold[id] = "stopping", again
+	a.bg.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		err := a.d.Stop(ctx, id)
@@ -280,88 +395,144 @@ func (a *Agent) halt(id string, again bool) error {
 		defer a.mu.Unlock()
 		delete(a.busy, id)
 		delete(a.hold, id)
+		r.rev++
 		if err == nil {
 			r.Halted = true
 			err = a.save()
 		}
 		if err == nil && again {
+			r.Tries = 0
 			err = a.start(ctx, r)
 		}
 		if err != nil {
 			log.Printf("%s 關機或重開失敗：%v", id, err)
 		}
-	}()
+	})
 	return nil
 }
+
+// Drain 等背景的關機和重開做完，結束程式前呼叫。
+func (a *Agent) Drain() { a.bg.Wait() }
 
 // Delete 等遊戲關好才刪；硬碟進垃圾桶，7 天後才真的刪。
 func (a *Agent) Delete(ctx context.Context, id string) error {
 	ctx = context.WithoutCancel(ctx)
 	a.mu.Lock()
-	if _, err := a.get(id); err != nil {
+	r, err := a.get(id)
+	if err != nil {
 		a.mu.Unlock()
 		return err
 	}
-	a.busy[id] = true
+	a.busy[id] = "stopping"
 	a.mu.Unlock()
 
 	i, err := a.d.Inspect(ctx, id)
 	if err == nil && i.Running {
 		err = a.d.Stop(ctx, id)
 	}
-	if err == nil {
-		err = a.d.Remove(ctx, id)
-	}
-	if err == nil {
-		err = a.k.Trash(id)
-	}
-
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	delete(a.busy, id)
+	if err == nil {
+		r.Drop = true // 從這裡開始不能回頭
+		err = a.save()
+	}
 	if err != nil {
+		delete(a.busy, id)
+		a.mu.Unlock()
 		return err
 	}
-	delete(a.recs, id)
-	delete(a.use, id)
-	return errors.Join(a.save(), a.writeRoutes())
+	a.mu.Unlock()
+	return a.clear(ctx, id)
 }
 
-func (a *Agent) List(ctx context.Context) (map[string]spec.Status, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	out := map[string]spec.Status{}
-	learned := false
-	for id, r := range a.recs {
+// status 查一台的狀態。問 Docker 時不佔鎖；問到一半狀態變了就重問。
+func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, ok bool, err error) {
+	for {
+		a.mu.Lock()
+		p := a.recs[id]
+		if p == nil {
+			a.mu.Unlock()
+			return st, false, false, nil
+		}
+		r, busy, use := *p, a.busy[id], a.use[id]
+		a.mu.Unlock()
+
 		i, err := a.d.Inspect(ctx, id)
 		if err != nil {
-			return nil, err
+			return st, false, false, err
 		}
-		st := spec.Status{ID: id, LastLines: []string{}}
+		st = spec.Status{ID: id, LastLines: []string{}}
 		if i.Running {
-			st.StartedAt, st.MemUsedMB, st.CPUPercent = i.StartedAt, a.use[id].mem, a.use[id].cpu
+			st.StartedAt, st.MemUsedMB, st.CPUPercent = i.StartedAt, use.mem, use.cpu
 		}
-		rebooted := time.Unix(i.StartedAt, 0).Before(a.boot) // 主機重開或斷電，不是伺服器的錯
+		retry = false
 		switch {
-		case a.busy[id]:
-			st.State = "stopping"
-		case !i.Running && (r.Halted || rebooted):
+		case busy != "":
+			st.State = busy
+		case r.Drop:
+			st.State, st.Reason = "error", dropped
+		case !i.Running && (r.Halted || a.rebooted(i)):
 			st.State = "stopped"
+		case a.again(&r, i):
+			retry, st.State = true, "installing"
+			if r.Installed {
+				st.State = "starting"
+			}
 		default:
 			if st.State, st.Reason = Classify(i, r.Installed, nil, time.Now()); st.State == "error" {
 				st.LastLines = a.tail(ctx, id)
 				st.State, st.Reason = Classify(i, r.Installed, st.LastLines, time.Now())
 			}
 		}
-		if st.State == "running" && !r.Installed {
-			r.Installed, learned = true, true
+
+		a.mu.Lock()
+		same := a.recs[id] == p && p.rev == r.rev && a.busy[id] == busy
+		if same && st.State == "running" && !p.Installed {
+			p.Installed = true
+			err = a.save()
 		}
-		out[id] = st
+		a.mu.Unlock()
+		if same {
+			return st, retry, true, err
+		}
 	}
-	if learned {
-		return out, a.save()
+}
+
+func (a *Agent) statuses(ctx context.Context) (map[string]spec.Status, []string, error) {
+	a.mu.Lock()
+	ids := slices.Collect(maps.Keys(a.recs))
+	a.mu.Unlock()
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		out   = map[string]spec.Status{}
+		again []string
+		errs  []error
+	)
+	for _, id := range ids {
+		wg.Go(func() {
+			st, retry, ok, err := a.status(ctx, id)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+			} else if ok {
+				out[id] = st
+			}
+			if retry {
+				again = append(again, id)
+			}
+		})
 	}
-	return out, nil
+	wg.Wait()
+	return out, again, errors.Join(errs...)
+}
+
+func (a *Agent) List(ctx context.Context) (map[string]spec.Status, error) {
+	l, _, err := a.statuses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return l, nil
 }
 
 func (a *Agent) tail(ctx context.Context, id string) []string {
@@ -375,8 +546,9 @@ func (a *Agent) tail(ctx context.Context, id string) []string {
 
 func (a *Agent) Host(ctx context.Context) (spec.Host, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	used, err := a.usedMB(ctx, "")
+	l := a.slots("")
+	a.mu.Unlock()
+	used, err := a.usedMB(ctx, l)
 	return spec.Host{PoolMB: a.cfg.PoolMB, UsedMB: used, DiskFreeGB: a.k.FreeGB()}, err
 }
 
@@ -403,12 +575,17 @@ func (a *Agent) Command(ctx context.Context, id, line string) (string, error) {
 	return a.d.Command(ctx, id, line)
 }
 
-// Sample 量一次每台的用量，並順便記住哪些已經裝好了。
+// Sample 量一次每台的用量，順便記住哪些已經裝好了、把剛失敗的再試一次。
 func (a *Agent) Sample(ctx context.Context) {
-	l, err := a.List(ctx)
+	l, again, err := a.statuses(ctx)
 	if err != nil {
 		log.Printf("查狀態失敗：%v", err)
 		return
+	}
+	for _, id := range again {
+		if err := a.retry(context.WithoutCancel(ctx), id); err != nil {
+			log.Printf("%s 自動重試失敗：%v", id, err)
+		}
 	}
 	var wg sync.WaitGroup
 	for id, st := range l {

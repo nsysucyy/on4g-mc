@@ -105,7 +105,7 @@ func mounted(dir string) bool {
 	return strings.Contains(string(b), " "+dir+" ")
 }
 
-// Trash 卸載後移到垃圾桶，Purge 過 7 天才真的刪。
+// Trash 卸載後移到垃圾桶，Purge 過 7 天才真的刪。可以重複做：上次做到一半就接著做。
 func (d *Disk) Trash(id string) error {
 	if !spec.ValidID(id) {
 		return errID
@@ -116,6 +116,9 @@ func (d *Disk) Trash(id string) error {
 		}
 	}
 	os.Remove(d.dir(id))
+	if _, err := os.Stat(d.img(id)); os.IsNotExist(err) {
+		return nil
+	}
 	trash := filepath.Join(d.root, "trash")
 	if err := os.MkdirAll(trash, 0o700); err != nil {
 		return err

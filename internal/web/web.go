@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sync"
 	"time"
 
 	"on4g-mc/internal/agentclient"
@@ -27,10 +28,12 @@ import (
 var static embed.FS
 
 type Config struct {
-	Origin  string        // https://mc.on4g.org
-	Allow   []string      // 只收這些位址來的連線（路由器）
-	Outbox  string        // 要寄的信放這裡，由另一支程式寄
-	Recheck time.Duration // 主控台開著時，多久重查一次身分
+	Origin  string          // https://mc.on4g.org
+	Allow   []string        // 只收這些位址來的連線（路由器）
+	Outbox  string          // 要寄的信放這裡，由另一支程式寄
+	Recheck time.Duration   // 主控台開著時，多久重查一次身分（查到的結果最多已經放了 30 秒）
+	Wait    time.Duration   // 查狀態最多等 mcagent 多久；開關機等三倍
+	Done    <-chan struct{} // 關閉時代表網站要結束了，開著的主控台要放手
 }
 
 type SSO interface {
@@ -43,13 +46,16 @@ type Web struct {
 	api agentclient.API
 	sso SSO
 	mux *http.ServeMux
+
+	mu   sync.Mutex
+	undo map[string]bool // 建立失敗、還沒確定主機上清掉的伺服器
 }
 
 // DefaultQuota 是核准時預填的額度。
 var DefaultQuota = store.Quota{Servers: 1, MemMB: 6144, DiskGB: 15, CPU: 2}
 
 func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
-	s := &Web{cfg, db, api, who, http.NewServeMux()}
+	s := &Web{cfg: cfg, db: db, api: api, sso: who, mux: http.NewServeMux(), undo: map[string]bool{}}
 	files, err := fs.Sub(static, "static")
 	if err != nil {
 		panic(err)

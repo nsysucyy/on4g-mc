@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -71,8 +72,6 @@ type view struct {
 
 // views 把名單和主機上的實際狀態合起來。連不到主機時名單照樣給，狀態是 unknown。
 func (s *Web) views(ctx context.Context, list []spec.Server) (out []view, notice string) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	st, err := s.api.List(ctx)
 	if err != nil {
 		message(err)
@@ -107,16 +106,20 @@ func (s *Web) list(w http.ResponseWriter, r *http.Request, m me) {
 		s.fail(w, err)
 		return
 	}
-	v, notice := s.views(r.Context(), l)
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Wait)
+	defer cancel()
+	v, notice := s.views(ctx, l)
 	free := 0
-	if h, err := s.api.Host(r.Context()); err == nil {
+	if h, err := s.api.Host(ctx); err == nil {
 		free = max(h.PoolMB-h.UsedMB, 0)
 	}
 	s.json(w, 200, map[string]any{"servers": v, "notice": notice, "free_mb": free})
 }
 
 func (s *Web) show(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
-	v, notice := s.views(r.Context(), []spec.Server{sv})
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Wait)
+	defer cancel()
+	v, notice := s.views(ctx, []spec.Server{sv})
 	s.json(w, 200, struct {
 		view
 		Notice string `json:"notice"`
@@ -160,15 +163,10 @@ func (s *Web) create(w http.ResponseWriter, r *http.Request, m me) {
 		return
 	}
 	// 使用者關掉網頁也要做完，不然主機和名單會對不起來
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 16*time.Minute)
 	defer cancel()
 	if err := s.api.Create(ctx, sv); err != nil {
-		if e := s.api.Delete(ctx, sv.ID); e != nil && !errors.Is(e, agentclient.ErrNotFound) {
-			message(e) // 寫進紀錄；沒建成時本來就沒東西可刪
-		}
-		if e := s.db.DeleteServer(sv.ID); e != nil {
-			message(e)
-		}
+		s.drop(sv.ID)
 		s.fail(w, err)
 		return
 	}
@@ -181,11 +179,33 @@ func (s *Web) create(w http.ResponseWriter, r *http.Request, m me) {
 	s.json(w, http.StatusCreated, map[string]string{"id": sv.ID, "notice": notice})
 }
 
+// drop 收掉沒建成的伺服器。要主機確定沒有這台了，才從名單拿掉；不然先記著，Enforce 會再試。
+func (s *Web) drop(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*s.cfg.Wait)
+	defer cancel()
+	err := s.api.Delete(ctx, id)
+	if err == nil || errors.Is(err, agentclient.ErrNotFound) {
+		err = s.db.DeleteServer(id)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		err = nil // 使用者自己先刪掉了
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.undo, id)
+	if err != nil {
+		log.Printf("%s 沒建成，也還沒清掉，稍後再試：%v", id, err)
+		s.undo[id] = true
+	}
+}
+
 func (s *Web) power(act string) serverHandler {
 	do := map[string]func(context.Context, string) error{
 		"start": s.api.Start, "stop": s.api.Stop, "restart": s.api.Restart}[act]
 	return func(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
-		if err := do(context.WithoutCancel(r.Context()), sv.ID); err != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*s.cfg.Wait)
+		defer cancel()
+		if err := do(ctx, sv.ID); err != nil {
 			s.fail(w, err)
 			return
 		}

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
+	"slices"
 
 	"on4g-mc/internal/agentclient"
 	"on4g-mc/internal/spec"
@@ -20,8 +22,10 @@ func (s *Web) overview(w http.ResponseWriter, r *http.Request, m me) {
 		s.fail(w, err)
 		return
 	}
-	v, notice := s.views(r.Context(), list)
-	host, err := s.api.Host(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Wait)
+	defer cancel()
+	v, notice := s.views(ctx, list)
+	host, err := s.api.Host(ctx)
 	if err != nil && notice == "" {
 		message(err)
 		notice = agentclient.ErrDown.Error()
@@ -59,6 +63,8 @@ func (s *Web) decide(w http.ResponseWriter, r *http.Request, m me) {
 
 // stopAll 關掉某人的伺服器；st 有給的話，跳過已經關的。
 func (s *Web) stopAll(ctx context.Context, user string, st map[string]spec.Status) {
+	ctx, cancel := context.WithTimeout(ctx, 3*s.cfg.Wait)
+	defer cancel()
 	list, err := s.db.Servers(user)
 	if err != nil {
 		log.Print(err)
@@ -74,13 +80,22 @@ func (s *Web) stopAll(ctx context.Context, user string, st map[string]spec.Statu
 	}
 }
 
-// Enforce 把停權者還開著的伺服器關掉（停權當下剛好在重開、或主機連不到的會漏掉）。
+// Enforce 定期補做漏掉的事：清掉沒建成的伺服器，
+// 還有關掉停權者還開著的（停權當下剛好在重開、或主機連不到的會漏掉）。
 func (s *Web) Enforce(ctx context.Context) {
+	s.mu.Lock()
+	undo := slices.Collect(maps.Keys(s.undo))
+	s.mu.Unlock()
+	for _, id := range undo {
+		s.drop(id)
+	}
 	users, err := s.db.Users("suspended")
 	if err != nil || len(users) == 0 {
 		return
 	}
-	st, err := s.api.List(ctx)
+	short, cancel := context.WithTimeout(ctx, s.cfg.Wait)
+	defer cancel()
+	st, err := s.api.List(short)
 	if err != nil {
 		return
 	}

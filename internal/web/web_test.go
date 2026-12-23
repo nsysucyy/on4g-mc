@@ -30,9 +30,14 @@ type fakeAPI struct {
 	calls []string
 	fail  map[string]error // 動作 → 錯誤；"*" 是全部
 	logs  func() io.ReadCloser
+	hang  bool // 接了連線但不回應
 }
 
-func (f *fakeAPI) do(act, id string) error {
+func (f *fakeAPI) do(ctx context.Context, act, id string) error {
+	if f.hang {
+		<-ctx.Done()
+		return errors.Join(agentclient.ErrDown, ctx.Err())
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, strings.TrimSpace(act+" "+id))
@@ -45,25 +50,25 @@ func (f *fakeAPI) set(id, state string) {
 }
 func (f *fakeAPI) seen() []string { f.mu.Lock(); defer f.mu.Unlock(); return slices.Clone(f.calls) }
 
-func (f *fakeAPI) Create(_ context.Context, sv spec.Server) error {
-	err := f.do("create", sv.ID)
+func (f *fakeAPI) Create(ctx context.Context, sv spec.Server) error {
+	err := f.do(ctx, "create", sv.ID)
 	if err == nil {
 		f.set(sv.ID, "stopped")
 	}
 	return err
 }
-func (f *fakeAPI) Start(_ context.Context, id string) error {
-	err := f.do("start", id)
+func (f *fakeAPI) Start(ctx context.Context, id string) error {
+	err := f.do(ctx, "start", id)
 	if err == nil {
 		f.set(id, "installing")
 	}
 	return err
 }
-func (f *fakeAPI) Stop(_ context.Context, id string) error    { return f.do("stop", id) }
-func (f *fakeAPI) Restart(_ context.Context, id string) error { return f.do("restart", id) }
-func (f *fakeAPI) Delete(_ context.Context, id string) error  { return f.do("delete", id) }
-func (f *fakeAPI) List(context.Context) (map[string]spec.Status, error) {
-	if err := f.do("list", ""); err != nil {
+func (f *fakeAPI) Stop(ctx context.Context, id string) error    { return f.do(ctx, "stop", id) }
+func (f *fakeAPI) Restart(ctx context.Context, id string) error { return f.do(ctx, "restart", id) }
+func (f *fakeAPI) Delete(ctx context.Context, id string) error  { return f.do(ctx, "delete", id) }
+func (f *fakeAPI) List(ctx context.Context) (map[string]spec.Status, error) {
+	if err := f.do(ctx, "list", ""); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
@@ -74,17 +79,17 @@ func (f *fakeAPI) List(context.Context) (map[string]spec.Status, error) {
 	}
 	return m, nil
 }
-func (f *fakeAPI) Host(context.Context) (spec.Host, error) {
-	return spec.Host{PoolMB: 12288, UsedMB: 4096, DiskFreeGB: 90}, f.do("host", "")
+func (f *fakeAPI) Host(ctx context.Context) (spec.Host, error) {
+	return spec.Host{PoolMB: 12288, UsedMB: 4096, DiskFreeGB: 90}, f.do(ctx, "host", "")
 }
-func (f *fakeAPI) Logs(_ context.Context, id string, _ int) (io.ReadCloser, error) {
-	if err := f.do("logs", id); err != nil {
+func (f *fakeAPI) Logs(ctx context.Context, id string, _ int) (io.ReadCloser, error) {
+	if err := f.do(ctx, "logs", id); err != nil {
 		return nil, err
 	}
 	return f.logs(), nil
 }
-func (f *fakeAPI) Command(_ context.Context, id, line string) (string, error) {
-	return "好 " + line, f.do("command", id)
+func (f *fakeAPI) Command(ctx context.Context, id, line string) (string, error) {
+	return "好 " + line, f.do(ctx, "command", id)
 }
 
 type fakeSSO map[string]sso.Who
@@ -97,6 +102,7 @@ type site struct {
 	api    *fakeAPI
 	db     *store.Store
 	outbox string
+	done   chan struct{}
 }
 
 func setup(t *testing.T) *site {
@@ -105,8 +111,8 @@ func setup(t *testing.T) *site {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	s := &site{t: t, db: db, outbox: t.TempDir(), api: &fakeAPI{st: map[string]spec.Status{}, fail: map[string]error{}}}
-	s.h = New(Config{Origin: origin, Allow: []string{"192.168.8.1"}, Outbox: s.outbox, Recheck: 20 * time.Millisecond},
+	s := &site{t: t, db: db, outbox: t.TempDir(), done: make(chan struct{}), api: &fakeAPI{st: map[string]spec.Status{}, fail: map[string]error{}}}
+	s.h = New(Config{Origin: origin, Allow: []string{"192.168.8.1"}, Outbox: s.outbox, Recheck: 20 * time.Millisecond, Wait: 50 * time.Millisecond, Done: s.done},
 		db, s.api, fakeSSO{
 			"amy":  {Username: "amy", Name: "Amy", Email: "amy@on4g.org"},
 			"bob":  {Username: "bob", Name: "Bob", Email: "bob@on4g.org\nBcc: x@evil.example"},
@@ -594,5 +600,75 @@ func TestMail(t *testing.T) {
 		if m.To != "admin@on4g.org" {
 			t.Errorf("信箱有換行就不能寄：%q", m.To)
 		}
+	}
+}
+
+// agent 卡住（接了但不回應）跟連不到要一樣處理，網頁不能跟著卡。
+func TestAgentHangs(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	s.api.hang = true
+	done := make(chan bool)
+	go func() {
+		defer close(done)
+		for who, path := range map[string]string{"amy": "/api/servers", "boss": "/api/admin/overview"} {
+			if c, m := s.call(who, "GET", path, ""); c != 200 || m["notice"] != "暫時連不到主機" {
+				t.Errorf("%s：%d %v", path, c, m)
+			}
+		}
+		if c, _ := s.call("amy", "POST", "/api/servers/"+id+"/start", ""); c != 503 {
+			t.Error(c)
+		}
+		s.ok("boss", "POST", "/api/admin/users/amy/suspend", `{"reason":"x"}`)
+		s.h.Enforce(context.Background())
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("網頁跟著卡住了")
+	}
+}
+
+// 建立途中 agent 斷線：沒確定清掉之前名單要留著，之後自動補清。
+func TestCreateAgentDies(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.api.fail["create"], s.api.fail["delete"] = agentclient.ErrDown, agentclient.ErrDown
+	if c, _ := s.call("amy", "POST", "/api/servers", body("one")); c != 503 {
+		t.Error(c)
+	}
+	if l, _ := s.db.Servers(""); len(l) != 1 {
+		t.Fatal("主機上可能還有，不能當作沒有這台")
+	}
+	s.h.Enforce(context.Background())
+	if l, _ := s.db.Servers(""); len(l) != 1 {
+		t.Fatal("還是連不到，繼續留著")
+	}
+	s.api.fail = map[string]error{}
+	s.h.Enforce(context.Background())
+	if l, _ := s.db.Servers(""); len(l) != 0 {
+		t.Error("連上後要補清")
+	}
+	s.create("amy", "one")
+}
+
+// 網站重啟時，開著的主控台要馬上放手，不能拖住重啟。
+func TestConsoleShutdown(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	s.api.logs = func() io.ReadCloser { return pr }
+	r, stop := s.stream("amy", id)
+	defer stop()
+	close(s.done)
+	end := make(chan bool)
+	go func() { io.ReadAll(r); close(end) }()
+	select {
+	case <-end:
+	case <-time.After(2 * time.Second):
+		t.Fatal("沒斷")
 	}
 }

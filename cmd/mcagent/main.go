@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"on4g-mc/internal/agent"
 	"on4g-mc/internal/disk"
@@ -60,10 +62,20 @@ func main() {
 		log.Fatal(err)
 	}
 	go a.Run(ctx)
-	srv := &http.Server{Handler: agent.Handler(a)}
-	go func() { <-ctx.Done(); srv.Close() }() // 遊戲容器繼續跑，不受影響
+	// BaseContext：要結束時，開著的主控台會自己斷；建立、開關機不受影響，會先做完
+	srv := &http.Server{Handler: agent.Handler(a), BaseContext: func(net.Listener) context.Context { return ctx }}
+	closed := make(chan bool)
+	go func() { // 遊戲容器繼續跑，不受影響
+		<-ctx.Done()
+		c, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		srv.Shutdown(c)
+		a.Drain()
+		close(closed)
+	}()
 	log.Printf("mcagent 就緒，遊戲可用記憶體 %d MB", pool)
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+	<-closed
 }

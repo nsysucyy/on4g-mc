@@ -8,6 +8,7 @@ stop() { echo "停下來：$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || stop "要用 root 跑"
 for f in mcweb mcagent; do [ -x bin/$f ] || stop "少了 bin/$f，先編譯"; done
 grep -qE '^MC_POOL_MB=[0-9]+$' /etc/on4g-mc.env 2>/dev/null || stop "/etc/on4g-mc.env 要有一行 MC_POOL_MB=數字（全部遊戲伺服器最多用幾 MB 記憶體）"
+grep -qE '^MC_PUBLIC_IP=[0-9.]+$' /etc/on4g-mc.env || stop "/etc/on4g-mc.env 要有一行 MC_PUBLIC_IP=家裡的固定 IP（防火牆要擋）"
 [ -r /etc/on4g-health.env ] || stop "找不到 /etc/on4g-health.env（寄信設定）"
 owner=$(getent passwd 9500 | cut -d: -f1 || true); [ -z "$owner" ] || stop "編號 9500 已經是帳號 $owner，會跟遊戲容器混在一起"
 if ip -4 route | grep -v 'dev br-mc' | grep -q '^10\.231\.0\.'; then stop "網段 10.231.0.0/24 已經有人用"; fi
@@ -20,12 +21,15 @@ O=/opt/on4g-mc V=/var/lib/on4g-mc
 id onmc >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin onmc
 install -d -m 755 $O $V $V/routes
 install -d -m 700 -o onmc -g onmc $V/web
-install -d -m 770 -o onmc -g onmc $V/outbox $V/outbox/failed
+install -d -m 770 -o onmc -g onmc $V/outbox # 裡面的東西 onmc 都能換掉，root 不要再往下碰
 install -d -m 700 $V/backup
 [ -e $V/routes/routes.json ] || echo '{"mappings":{}}' > $V/routes/routes.json
 
 if [ -e $V/web/mc.sqlite ]; then
-  python3 -I -c 'import sqlite3,sys; sqlite3.connect(sys.argv[1]).backup(sqlite3.connect(sys.argv[2]))' $V/web/mc.sqlite "$V/backup/mc-$(date +%Y%m%d-%H%M%S).sqlite"
+  # 用 onmc 的身分讀：web/ 裡的檔案是它的，root 不直接開
+  b=$V/backup/mc-$(date +%Y%m%d-%H%M%S).sqlite
+  (cd / && setpriv --reuid=onmc --regid=onmc --clear-groups python3 -I -c 'import sqlite3,sys
+m = sqlite3.connect(":memory:"); sqlite3.connect(sys.argv[1]).backup(m); sys.stdout.buffer.write(m.serialize())' $V/web/mc.sqlite) > "$b"
   ls -1t $V/backup/mc-*.sqlite | tail -n +21 | xargs -r rm --
 fi
 
@@ -54,7 +58,12 @@ systemctl enable -q on4g-mc-firewall on4g-mcagent on4g-mcweb on4g-mc-router on4g
 systemctl restart on4g-mc-firewall
 systemctl restart on4g-mc-router on4g-mcagent on4g-mcweb # 遊戲容器不受影響；mc-router 重啟會讓玩家斷線一次
 systemctl restart on4g-mc-mail.timer
-sleep 3
-for s in on4g-mc-firewall on4g-mcagent on4g-mcweb on4g-mc-router on4g-mc-mail.timer; do echo "$s $(systemctl is-active $s || true)"; done
+sleep 5
+systemctl reload on4g-mc-router # 保險：啟動途中的重讀可能被略過
+for s in on4g-mc-firewall on4g-mcagent on4g-mcweb on4g-mc-router on4g-mc-mail.timer; do
+  st=$(systemctl is-active $s || true); echo "$s $st"
+  [ "$st" = active ] || stop "$s 沒有起來，看 journalctl -u $s"
+done
+[ -S /run/on4g-mc/agent.sock ] || stop "mcagent 還沒準備好，看 journalctl -u on4g-mcagent"
 [ "$(curl -s -m 5 http://192.168.8.200:8013/healthz)" = ok ] || stop "網頁沒有回應，看 journalctl -u on4g-mcweb"
 echo 裝好了

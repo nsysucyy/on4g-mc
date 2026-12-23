@@ -60,8 +60,8 @@ func TestLiveVanilla(t *testing.T) {
 	if mem, _, err := c.Stats(ctx, sv.ID); err != nil || mem < 200 {
 		t.Errorf("mem=%d %v", mem, err)
 	}
-	if ids, err := c.IDs(ctx); err != nil || len(ids) != 1 || ids[0] != sv.ID {
-		t.Errorf("%v %v", ids, err)
+	if out, err := c.exec(ctx, sv.ID, []string{"sh", "-c", "touch /var/tmp/x || touch /home/minecraft/x || touch /etc/x"}); err == nil {
+		t.Errorf("/data 和 /tmp 以外不能寫：%q", out)
 	}
 	if err := c.Stop(ctx, sv.ID); err != nil {
 		t.Fatal(err)

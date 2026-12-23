@@ -48,6 +48,8 @@ func (s *Web) console(w http.ResponseWriter, r *http.Request, m me, sv spec.Serv
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.cfg.Done:
+			return
 		case l, ok := <-lines:
 			if !ok {
 				fmt.Fprint(w, "event: end\ndata: 1\n\n")
