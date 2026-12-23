@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -1010,3 +1011,77 @@ func TestFiles(t *testing.T) {
 type zeros struct{}
 
 func (zeros) Read(b []byte) (int, error) { clear(b); return len(b), nil }
+
+// 沒人在線一段時間就自動關機，把記憶體讓出來。
+func TestSleep(t *testing.T) {
+	w := setup(t)
+	var online atomic.Int32
+	var broken atomic.Bool
+	w.cfg.Idle = 20 * time.Minute
+	w.cfg.Ping = func(context.Context, string, string) (int, int, error) {
+		if broken.Load() {
+			return 0, 0, errors.New("沒回答")
+		}
+		return int(online.Load()), 20, nil
+	}
+	w.open(t)
+	a := sv("a", "one", 2048)
+	must(t, w.a.Create(ctx, a))
+	now := time.Unix(1_800_000_000, 0)
+	w.a.now = func() time.Time { return now }
+	after := func(d time.Duration, want string, asleep bool, why string) {
+		t.Helper()
+		now = now.Add(d)
+		w.a.mu.Lock()
+		u := w.a.use[a.ID]
+		u.asked = time.Time{} // 不等 30 秒
+		w.a.use[a.ID] = u
+		w.a.mu.Unlock()
+		w.a.Sample(ctx)
+		w.a.bg.Wait()
+		l, err := w.a.List(ctx)
+		must(t, err)
+		if st := l[a.ID]; st.State != want || st.Asleep != asleep {
+			t.Errorf("%s：%s %v", why, st.State, st.Asleep)
+		}
+	}
+	up := func() {
+		t.Helper()
+		must(t, w.a.Start(ctx, a.ID))
+		w.d.set(a.ID, dock.Info{Exists: true, Running: true, Health: "healthy", StartedAt: 5})
+	}
+	up()
+	online.Store(1)
+	after(0, "running", false, "剛開好")
+	after(time.Hour, "running", false, "有人在玩")
+	online.Store(0)
+	after(time.Minute, "running", false, "剛走光")
+	after(19*time.Minute, "running", false, "還沒到")
+	online.Store(1)
+	after(30*time.Second, "running", false, "有人回來，重新算")
+	online.Store(0)
+	after(time.Minute, "running", false, "又走光")
+	broken.Store(true)
+	after(30*time.Minute, "running", false, "問不到人數時不能關")
+	broken.Store(false)
+	w.a.mu.Lock()
+	w.a.job = &job{id: a.ID, cancel: func() {}}
+	w.a.mu.Unlock()
+	after(time.Minute, "running", false, "打包中不能關")
+	w.a.mu.Lock()
+	w.a.job = nil
+	w.a.mu.Unlock()
+	after(time.Minute, "stopped", true, "沒人夠久就休眠")
+	w.open(t)
+	w.a.now = func() time.Time { return now }
+	after(time.Minute, "stopped", true, "主機程式重開也要記得是休眠")
+
+	up()
+	after(time.Hour, "running", false, "剛開機要從頭算")
+	must(t, w.a.Stop(ctx, a.ID))
+	after(0, "stopped", false, "主人自己關的不算休眠")
+	up()
+	w.a.cfg.Idle = 0
+	after(0, "running", false, "")
+	after(10*time.Hour, "running", false, "設成 0 就不休眠")
+}

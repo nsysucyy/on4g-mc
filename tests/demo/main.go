@@ -30,6 +30,7 @@ type box struct {
 	state   string
 	lines   []string
 	packed  time.Time
+	slept   bool
 	files   map[string]int64
 }
 
@@ -95,7 +96,7 @@ func (f *fake) Start(_ context.Context, id string) error {
 		if f.used()+b.sv.MemMB > pool {
 			return agentclient.ErrFull
 		}
-		b.started, b.state = time.Now(), "installing"
+		b.started, b.state, b.slept = time.Now(), "installing", false
 		b.lines = append(b.lines, "[init] Resolving type given "+strings.ToUpper(string(b.sv.Kind)),
 			"\x1b[32m[19:52:01] [main/INFO]: Loading Minecraft "+b.sv.Version+"\x1b[0m",
 			`<img src=x onerror="document.title='XSS'"> 這行要原樣顯示`)
@@ -125,7 +126,7 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 				b.state = "error"
 			}
 		}
-		st := spec.Status{ID: id, State: b.state, LastLines: []string{}}
+		st := spec.Status{ID: id, State: b.state, Asleep: b.slept && b.state == "stopped", LastLines: []string{}}
 		switch b.state {
 		case "running":
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = b.sv.MemMB*68/100, 38+float64(time.Now().Unix()%7), b.started.Unix()
@@ -182,6 +183,9 @@ func (f *fake) Logs(ctx context.Context, id string, _ int) (io.ReadCloser, error
 func (f *fake) Command(_ context.Context, id, line string) (string, error) {
 	return "There are 0 of a max of 20 players online:", f.with(id, func(b *box) error {
 		b.lines = append(b.lines, "[19:53:02] [Server thread/INFO]: 執行 "+line)
+		if line == "休眠" { // 示範用：假裝 20 分鐘沒人
+			b.state, b.slept = "stopped", true
+		}
 		return nil
 	})
 }

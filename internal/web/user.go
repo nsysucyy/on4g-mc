@@ -93,7 +93,7 @@ func (s *Web) views(ctx context.Context, list []spec.Server) (out []view, notice
 	for _, sv := range list {
 		v := view{Server: sv, Address: sv.Name + routes.Domain, State: "unknown", LastLines: []string{}}
 		if x, ok := st[sv.ID]; ok {
-			v.State, v.Reason, v.LastLines = x.State, x.Reason, x.LastLines
+			v.State, v.Reason, v.LastLines = shown(x), x.Reason, x.LastLines
 			v.MemUsedMB, v.CPUPercent, v.StartedAt, v.Bundle = x.MemUsedMB, x.CPUPercent, x.StartedAt, x.Bundle
 		} else if err == nil {
 			v.State, v.Reason = "error", "主機上找不到這台，請通知管理員"

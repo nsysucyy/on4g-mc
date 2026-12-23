@@ -974,3 +974,21 @@ func TestFiles(t *testing.T) {
 		t.Error(c)
 	}
 }
+
+// 太久沒人玩自動關機的，跟主人自己關的要分得出來。
+func TestAsleep(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	s.db.SetPublic(id, true)
+	s.api.mu.Lock()
+	s.api.st[id] = spec.Status{ID: id, State: "stopped", Asleep: true}
+	s.api.mu.Unlock()
+	s.h.Sample(context.Background(), time.Now())
+	if m := s.ok("amy", "GET", "/api/servers/"+id, ""); m["state"] != "asleep" {
+		t.Error(m["state"])
+	}
+	if m := s.ok("", "GET", "/api/status/one", ""); m["state"] != "asleep" {
+		t.Error(m["state"])
+	}
+}

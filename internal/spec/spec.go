@@ -65,6 +65,7 @@ type Status struct {
 	Check      string   `json:"check"` // 上次每 5 分鐘的連線測試：ok、fail；空的是沒有測
 	CheckMS    int      `json:"check_ms"`
 	CheckedAt  int64    `json:"checked_at"`
+	Asleep     bool     `json:"asleep"` // 太久沒人玩，自動關機的
 	Bundle     *Bundle  `json:"bundle"` // 打包下載；沒打包過是 null
 }
 

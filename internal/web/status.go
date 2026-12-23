@@ -35,6 +35,14 @@ func (s *Web) Sample(ctx context.Context, now time.Time) bool {
 	return true
 }
 
+// shown 是給人看的狀態：自動關機的叫休眠，跟主人自己關的分開。
+func shown(v spec.Status) string {
+	if v.Asleep && v.State == "stopped" {
+		return "asleep"
+	}
+	return v.State
+}
+
 // status 是公開的：不能有擁有者、名單、紀錄、編號和用量。
 func (s *Web) status(w http.ResponseWriter, r *http.Request) {
 	sv, err := s.db.ByName(r.PathValue("name"))
@@ -58,7 +66,7 @@ func (s *Web) status(w http.ResponseWriter, r *http.Request) {
 		v = spec.Status{State: "stopped"}
 	}
 	s.json(w, 200, map[string]any{"name": sv.Name, "address": sv.Name + routes.Domain, "kind": sv.Kind, "pack": sv.Pack,
-		"version": sv.Version, "open": sv.Open, "state": v.State, "started_at": v.StartedAt,
+		"version": sv.Version, "open": sv.Open, "state": shown(v), "started_at": v.StartedAt,
 		"online": v.Online, "max": v.MaxPlayers, "check": v.Check, "check_ms": v.CheckMS, "checked_at": v.CheckedAt, "avg_ms": h.AvgMS, "hours": h.Hours, "days": h.Days})
 }
 

@@ -57,6 +57,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .state i { width: 12px; height: 12px; background: var(--on-stone-dim); }
 .state[data-s=running] i { background: #8fd163; }
 .state[data-s=installing] i, .state[data-s=starting] i, .state[data-s=stopping] i { background: var(--lamp); }
+.state[data-s=asleep] i { background: #a9c6ff; }
 .state[data-s=error] i, .state[data-s=suspended] i { background: #ff7a52; }
 .addr { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--bedrock); border-radius: 3px; padding: 5px 5px 5px 14px; }
 .addr span { overflow-wrap: anywhere; user-select: all; }

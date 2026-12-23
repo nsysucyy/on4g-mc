@@ -206,6 +206,18 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.locator('.world', { hasText: name }).getByRole('link').first().click();
     await p.getByRole('button', { name: '開機', exact: true }).click();
     await p.getByText('運作中').first().waitFor({ timeout: 12000 });
+    await p.getByLabel('指令').fill('休眠');
+    await p.getByRole('button', { name: '送出' }).click();
+    await p.getByText('20 分鐘沒人在線').waitFor();
+    check(await p.locator('.hero .state').innerText() === '休眠中', size + '｜自動關機的標休眠中');
+    await look(p, '22 休眠中');
+    const nap = await open();
+    await nap.goto(base + '/#/status/' + name);
+    await nap.locator('.state', { hasText: '休眠中' }).waitFor();
+    await look(nap, '23 狀態頁休眠中');
+    await nap.close();
+    await p.getByRole('button', { name: '開機', exact: true }).click();
+    await p.getByText('運作中').first().waitFor({ timeout: 12000 });
     await p.getByRole('button', { name: '關機', exact: true }).click();
     await p.getByText('已關機').first().waitFor();
     await look(p, '10 已關機');

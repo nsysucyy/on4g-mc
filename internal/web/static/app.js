@@ -52,7 +52,7 @@ function every(sec, f) {
 }
 
 // ---- 世界
-const NAMES = { installing: '安裝中', starting: '啟動中', running: '運作中', stopping: '關機中', stopped: '已關機', error: '出錯了', suspended: '停權中', unknown: '狀態不明' };
+const NAMES = { installing: '安裝中', starting: '啟動中', running: '運作中', stopping: '關機中', stopped: '已關機', asleep: '休眠中', error: '出錯了', suspended: '停權中', unknown: '狀態不明' };
 const stateTag = s => h('span', { class: 'state', 'data-s': s }, h('i'), NAMES[s] || s);
 const up = v => ['installing', 'starting', 'running'].includes(v.state) || v.started_at > 0;
 
@@ -253,7 +253,7 @@ async function newPage() {
   function sync() {
     packBox.hidden = vanilla();
     verHint.textContent = vanilla() ? '跟大家遊戲裡的版本一樣就好。' : '要跟模組包支援的版本一樣，模組包的頁面上有寫。';
-    memHint.textContent = (vanilla() ? '原版 2 到 4 GB 就夠。' : MEM_HINT) + (me.admin ? '' : `你還能用 ${gb(maxMem)}。`);
+    memHint.textContent = (vanilla() ? '原版 2 到 4 GB 就夠。' : MEM_HINT) + (me.admin ? '' : `你還能用 ${gb(maxMem)}。`) + '開著才會佔用，20 分鐘沒人在線會自動休眠。';
     mem.min = vanilla() ? '1024' : String(Math.min(2048, maxMem));
     out.mem.textContent = gb(+mem.value); out.cpu.textContent = cpu.value + ' 核'; out.disk.textContent = disk.value + ' GB';
     const n = name.value.trim();
@@ -354,7 +354,7 @@ function serverPage(id) {
     }
     if (mine !== token) return;
     const minute = v.state === 'installing' ? Date.now() / 6e4 | 0 : '';
-    const off = v.state === 'stopped' || v.state === 'error' && !v.started_at;
+    const off = v.state === 'stopped' || v.state === 'asleep' || v.state === 'error' && !v.started_at;
     setArt(v.state + minute, () => land(v.id, v.state, v.started_at));
     setTitle(v.state, () => h('div', { class: 'title' }, h('h1', {}, v.name), stateTag(v.state)));
     setAddr(v.public, () => [address(v), v.public && h('div', { class: 'row share' }, h('a', { href: '#/status/' + v.name }, '看公開狀態頁'),
@@ -365,6 +365,7 @@ function serverPage(id) {
     setInfo(JSON.stringify(v) + minute, () => [v.notice && h('p', { class: 'note' }, v.notice + '，等一下會自動再試。'),
       v.state === 'installing' && h('p', { class: 'note' }, `${minutes(v)}。大型模組包第一次安裝可能要 10 分鐘以上，可以先離開這一頁。`),
       v.state === 'suspended' && h('p', { class: 'note' }, '帳號停權期間不能操作，資料還在。'),
+      v.state === 'asleep' && h('p', { class: 'note' }, '20 分鐘沒人在線，先休眠把記憶體讓出來。世界已經存好，按開機就能再玩。'),
       why(v), up(v) && usage(v)]);
     setActs(v.state + off, () => v.state !== 'suspended' && v.state !== 'unknown' && v.state !== 'stopping' && h('div', { class: 'row' },
         off ? act('start', '開機') : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));
@@ -451,7 +452,7 @@ function statusPage(name) {
       h('div', { class: 'world full on-stone' }, land(v.name, v.state, v.started_at), h('div', { class: 'under' },
         h('div', { class: 'title' }, h('h1', {}, v.name), stateTag(v.state)), address(v),
         h('p', { class: 'now' }, on && v.max ? [h('b', {}, v.online ? `${v.online} 個人在玩` : '現在沒有人在玩'), h('span', { class: 'note' }, `上限 ${v.max} 人`)]
-          : on ? h('span', { class: 'note' }, '正在問有幾個人在玩') : h('span', { class: 'note' }, { stopped: '主人還沒開機。', unknown: '暫時不知道有沒有開，等一下會自動更新。', error: '伺服器出了問題，主人看得到原因。' }[v.state] || '正在準備，等一下就能進去。')))),
+          : on ? h('span', { class: 'note' }, '正在問有幾個人在玩') : h('span', { class: 'note' }, { stopped: '主人還沒開機。', asleep: '20 分鐘沒人在線，先休眠了。想玩的話請主人按開機。', unknown: '暫時不知道有沒有開，等一下會自動更新。', error: '伺服器出了問題，主人看得到原因。' }[v.state] || '正在準備，等一下就能進去。')))),
       h('dl', { class: 'facts' }, on && row('開了多久', ago(v.started_at)), row('遊戲版本', v.version), row('類型', KIND[v.kind]),
         v.pack && row('模組包', /^https:/.test(v.pack) ? h('a', { href: v.pack, target: '_blank', rel: 'noopener' }, v.pack.split('/')[v.pack.includes('curseforge') ? 5 : 4]) : v.pack),
         row('誰可以進來', v.open ? '知道網址的人都可以' : '名單上的人，想加入要找主人')));

@@ -52,6 +52,7 @@ type Config struct {
 	Ping   func(ctx context.Context, addr, host string) (online, max int, err error) // 像遊戲的多人清單一樣問；沒設就不問
 	Router string                                                                    // 玩家連進來的分流器，每 5 分鐘從這裡測一次；空的就不測
 	Retry  time.Duration                                                             // 測試失敗後，隔多久再試一次
+	Idle   time.Duration                                                             // 這麼久沒人在線就自動關機；0 是不關
 }
 
 type record struct {
@@ -59,6 +60,7 @@ type record struct {
 	IP        string      `json:"ip"`
 	Installed bool        `json:"installed"` // 至少成功開起來過一次
 	Halted    bool        `json:"halted"`    // 是使用者自己關的
+	Slept     bool        `json:"slept"`     // 太久沒人玩，自動關機的
 	Drop      bool        `json:"drop"`      // 建立或刪除做到一半；下次啟動時清掉
 	Tries     int         `json:"tries"`     // 失敗後自動重試了幾次
 	Stale     bool        `json:"stale"`     // 設定改過，下次開機要重建容器
@@ -72,6 +74,7 @@ type usage struct {
 	dock.Usage
 	online, max int
 	asked       time.Time // 上次問幾個人在玩
+	empty       time.Time // 從什麼時候開始沒人在線；有人在就是零
 	check       string    // 上次連線測試的結果
 	ms          int
 	checked     int64
@@ -364,7 +367,7 @@ func (a *Agent) start(ctx context.Context, r *record) error {
 	if err := a.d.Start(ctx, id); err != nil {
 		return err
 	}
-	r.Halted = false
+	r.Halted, r.Slept = false, false
 	r.rev++
 	return a.save()
 }
@@ -400,11 +403,11 @@ func (a *Agent) retry(ctx context.Context, id string) error {
 	return a.start(ctx, r)
 }
 
-func (a *Agent) Stop(ctx context.Context, id string) error    { return a.halt(id, false) }
-func (a *Agent) Restart(ctx context.Context, id string) error { return a.halt(id, true) }
+func (a *Agent) Stop(ctx context.Context, id string) error    { return a.halt(id, false, false) }
+func (a *Agent) Restart(ctx context.Context, id string) error { return a.halt(id, true, false) }
 
-// halt 在背景關機（最多要等 90 秒存檔），again 表示關完再開。
-func (a *Agent) halt(id string, again bool) error {
+// halt 在背景關機（最多要等 90 秒存檔），again 表示關完再開，slept 表示是太久沒人玩。
+func (a *Agent) halt(id string, again, slept bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r, err := a.usable(id)
@@ -422,7 +425,7 @@ func (a *Agent) halt(id string, again bool) error {
 		delete(a.hold, id)
 		r.rev++
 		if err == nil {
-			r.Halted = true
+			r.Halted, r.Slept = true, slept
 			err = a.save()
 		}
 		if err == nil && again {
@@ -520,6 +523,7 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 
 		a.mu.Lock()
 		same := a.recs[id] == p && p.rev == r.rev && a.busy[id] == busy
+		st.Asleep = st.State == "stopped" && p.Slept
 		if same && st.State == "running" && !p.Installed {
 			p.Installed = true
 			err = a.save()
@@ -748,7 +752,7 @@ func (a *Agent) ask(ctx context.Context, id string, st spec.Status) {
 		u.asked = time.Now()
 	}
 	if !running {
-		u.asked, u.online, u.max = time.Time{}, 0, 0
+		u.asked, u.empty, u.online, u.max = time.Time{}, time.Time{}, 0, 0
 		if !down {
 			u.check, u.checked = "", 0 // 沒開的時候不測，也不算連不上
 		}
@@ -768,6 +772,7 @@ func (a *Agent) ask(ctx context.Context, id string, st spec.Status) {
 	}
 	if due {
 		online, most, err := a.cfg.Ping(ctx, ip+":25565", "localhost")
+		sleep := false
 		set(func(r *record, u *usage) {
 			u.online, u.max = online, most
 			if err == nil && !r.Answered {
@@ -776,7 +781,23 @@ func (a *Agent) ask(ctx context.Context, id string, st spec.Status) {
 					log.Print(err)
 				}
 			}
+			switch { // 問不到的時候不動，等下次問到再決定
+			case err != nil:
+			case online > 0:
+				u.empty = time.Time{}
+			case u.empty.IsZero():
+				u.empty = now
+			default:
+				sleep = a.cfg.Idle > 0 && now.Sub(u.empty) >= a.cfg.Idle && (a.job == nil || a.job.id != id)
+			}
 		})
+		if sleep {
+			log.Printf("%s 太久沒人在線，自動關機", id)
+			if err := a.halt(id, false, true); err != nil {
+				log.Print(err)
+			}
+			return
+		}
 	}
 	if a.cfg.Router == "" || !test || !running && !down {
 		return

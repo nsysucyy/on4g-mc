@@ -47,10 +47,14 @@ func main() {
 	if err != nil {
 		log.Fatal("MC_RESERVE_GB 要是數字")
 	}
+	idle, err := strconv.Atoi(env("MC_IDLE_MINUTES", "20"))
+	if err != nil {
+		log.Fatal("MC_IDLE_MINUTES 要是數字")
+	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		log.Fatal(err)
 	}
-	cfg := agent.Config{Root: root, PoolMB: pool, Ping: mcping.Ping, Router: env("MC_ROUTER", "127.0.0.1:25570"), Routes: env("MC_ROUTES", "/var/lib/on4g-mc/routes/routes.json")}
+	cfg := agent.Config{Root: root, PoolMB: pool, Ping: mcping.Ping, Idle: time.Duration(idle) * time.Minute, Router: env("MC_ROUTER", "127.0.0.1:25570"), Routes: env("MC_ROUTES", "/var/lib/on4g-mc/routes/routes.json")}
 	if reload := strings.Fields(env("MC_RELOAD", "systemctl reload on4g-mc-router")); reload[0] != "none" {
 		cfg.Reload = func() error { return run(reload[0], reload[1:]...) }
 	}

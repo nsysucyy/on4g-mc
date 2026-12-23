@@ -180,7 +180,8 @@ try:
     unit = (pathlib.Path(__file__).parent.parent / "deploy/on4g-mc-router.service").read_text()
     cmd = re.search(r"ExecStart=(.*)", unit)[1].replace("/var/lib/on4g-mc/routes", str(d / "routes"))  # 跟正式的指令一樣
     router = spawn("router", *shlex.split(cmd))
-    spawn("agent", BIN / "mcagent", MC_ROOT=d / "agent", MC_POOL_MB=11264, MC_ROUTES=d / "routes/routes.json", MC_RELOAD=f"kill -HUP {router.pid}", MC_SOCK=d / "a.sock")
+    def agent(**env): return spawn("agent", BIN / "mcagent", MC_ROOT=d / "agent", MC_POOL_MB=11264, MC_ROUTES=d / "routes/routes.json", MC_RELOAD=f"kill -HUP {router.pid}", MC_SOCK=d / "a.sock", **env)
+    old_agent = agent()
     time.sleep(2)
     spawn("web", "setpriv", "--reuid=onmc", "--regid=onmc", "--init-groups", "--no-new-privs", BIN / "mcweb", MC_BIND="127.0.0.1:18113", MC_DB=d / "web/mc.sqlite",
           MC_OUTBOX=d / "outbox", MC_SOCK=d / "a.sock", MC_ORIGIN="http://127.0.0.1:18113", SSO_ME_URL="http://127.0.0.1:18188/")
@@ -236,6 +237,22 @@ try:
             break
     check(api("amy", f"/api/servers/{ids[first]}")[1]["state"] == "stopped" and ping(first + ".mc.onlte.com") is None, "關機後連不到")
     check(ping(rest[0] + ".mc.onlte.com") == rest[0], "別台不受影響")
+    old_agent.terminate(); old_agent.wait(200)
+    agent(MC_IDLE_MINUTES=1)  # 主機程式重開，遊戲不能斷；一分鐘沒人就要休眠
+    time.sleep(5)
+    check(all(ping(n + ".mc.onlte.com") == n for n in rest), "主機程式重開時遊戲沒斷")
+    t = time.time()
+    def state(n): return api("amy", f"/api/servers/{ids[n]}")[1]["state"]
+    while any(state(n) != "asleep" for n in rest) and time.time() - t < 200:
+        time.sleep(3)
+    check(all(state(n) == "asleep" for n in rest) and state(first) == "stopped", f"沒人在線就休眠（{time.time() - t:.0f} 秒），自己關的不算")
+    check(time.time() - t > 50, "不會太早休眠")
+    check(api("boss", "/api/admin/overview")[1]["host"]["used_mb"] == 0, "記憶體都讓出來了")
+    api("amy", f"/api/servers/{ids[rest[0]]}/start", {})
+    t = time.time()
+    while state(rest[0]) != "running" and time.time() - t < 200:
+        time.sleep(3)
+    check(state(rest[0]) == "running", f"按開機就回來（{time.time() - t:.0f} 秒）")
 finally:
     try:
         t = time.time()
