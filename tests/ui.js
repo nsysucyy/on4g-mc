@@ -104,6 +104,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByLabel('名字').fill('A');
     await p.getByText('一起玩的人').waitFor();
     check(await p.locator('#mem').getAttribute('max') === '8192', size + '｜滑桿最多到剩餘額度');
+    check(await p.locator('#mem').inputValue() === '6144', size + '｜開服預設 6 GB');
     await p.locator('#pack').fill('https://modrinth.com/modpack/fabulously-optimized');
     await p.getByLabel('遊戲版本').fill('1.20.1');
     await p.getByLabel('一起玩的人').fill('Amy_1, Bob');

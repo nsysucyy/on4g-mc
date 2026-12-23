@@ -262,7 +262,7 @@ async function newPage() {
   const version = h('input', { id: 'version', list: 'versions', autocomplete: 'off', placeholder: '1.20.1' });
   const [accessBox, access] = accessFields({ open: false, players: [] });
   const slider = (id, min, max, step, value) => h('input', { id, type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), oninput: sync });
-  const mem = slider('mem', 2048, maxMem, 512, Math.min(maxMem, 4096)), cpu = slider('cpu', .5, l.cpu, .5, Math.min(l.cpu, 2)), disk = slider('disk', 5, l.disk, 1, Math.min(l.disk, 10));
+  const mem = slider('mem', 2048, maxMem, 512, Math.min(maxMem, 6144)), cpu = slider('cpu', .5, l.cpu, .5, Math.min(l.cpu, 2)), disk = slider('disk', 5, l.disk, 1, Math.min(l.disk, 10));
   const out = { mem: h('output', { for: 'mem' }), cpu: h('output', { for: 'cpu' }), disk: h('output', { for: 'disk' }) };
   const addr = h('p', { class: 'hint' }), eula = h('input', { type: 'checkbox', id: 'eula' });
   const open = h('input', { type: 'checkbox', id: 'public', checked: true });
