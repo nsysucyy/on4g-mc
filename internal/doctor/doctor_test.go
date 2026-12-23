@@ -129,6 +129,20 @@ java.lang.NoClassDefFoundError: big/library/Api
 	}
 }
 
+// 記憶體爆掉會讓很多模組跟著出錯，不能怪它們；而且程式常常卡著不結束。
+func TestMemory(t *testing.T) {
+	r := folder(t, map[string][]byte{"mods/hud.jar": jar(t, forge("hud", "HUD"))})
+	l := `[12:00:00] [Worker-Main-3/ERROR] [minecraft/Util]: Caught exception in thread Worker-Main-3
+java.lang.OutOfMemoryError: Java heap space
+	at cool.hud.Hud.load(Hud.java:1) ~[hud.jar%23700!/:?] {}
+[12:00:01] [modloading-worker-0/ERROR] [x/]: Failed to create mod instance. ModID: hud, class cool.hud.Hud
+java.lang.NoClassDefFoundError: net/minecraft/client/Minecraft
+`
+	if got := Look(l, r, nil, nil); !got.Dead || !Dead(l) || len(got.Drop) != 0 || !strings.Contains(got.Why, "記憶體不夠") || len(got.Lines) == 0 {
+		t.Errorf("%+v", got)
+	}
+}
+
 // 為什麼拿掉，要跟玩家講的話不一樣：少了別的模組的，玩家電腦可能也要拿掉。
 func TestShort(t *testing.T) {
 	r := folder(t, map[string][]byte{"mods/certain.jar": jar(t, fabric("certain_questing_additions", "Certain"))})

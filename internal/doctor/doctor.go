@@ -22,6 +22,9 @@ type Mod struct {
 	Short bool     `json:"short,omitempty"` // 拿掉是因為少了它需要的模組，不是只能裝在玩家電腦
 }
 
+// Memory 是記憶體不夠時的說明。開好的伺服器不能改記憶體，所以是另外開一台。
+const Memory = "記憶體不夠。開一台記憶體給多一點的，或換小一點的模組包"
+
 type Finding struct {
 	Dead  bool     // 紀錄說遊戲已經當掉；程式不一定會自己結束
 	Drop  []Mod    // 拿掉就好的：只能裝在玩家電腦，或是少了別的模組、怎樣都載不起來的
@@ -34,7 +37,7 @@ var (
 	bootRe = regexp.MustCompile(`(?m)^.{0,12}\[init\] Running as uid=`)
 	doneRe = regexp.MustCompile(`: Done \([\d.,]+ ?s\)! For help`)
 	ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]|§.")
-	deadRe = regexp.MustCompile(`Failed to start the minecraft server|Minecraft has crashed!|---- Minecraft Crash Report ----|Incompatible mods found!|Could not execute entrypoint stage|Exception in thread "main"|[Cc]rash report (?:has been )?saved to`)
+	deadRe = regexp.MustCompile(`java\.lang\.OutOfMemoryError|Failed to start the minecraft server|Minecraft has crashed!|---- Minecraft Crash Report ----|Incompatible mods found!|Could not execute entrypoint stage|Exception in thread "main"|[Cc]rash report (?:has been )?saved to`)
 
 	eventRe = regexp.MustCompile(`^\[[^\]]{1,40}\] ?\[[^\]]*?/?(INFO|WARN|ERROR|FATAL|DEBUG|TRACE)\]|^\[[^\]]{1,80}/(INFO|WARN|ERROR|FATAL|DEBUG|TRACE)\]`)
 	errRe   = regexp.MustCompile(`(?:^|\s)((?:[a-z][\w$]*\.)+[A-Z][\w$]*(?:Exception|Error|Throwable|Failure))\b`)
@@ -101,6 +104,11 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 	}
 	f.Dead = deadRe.MatchString(log)
 	lines := strings.Split(strings.ReplaceAll(log, "\r", ""), "\n")
+	if i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "java.lang.OutOfMemoryError") }); i >= 0 {
+		f.Why = Memory
+		f.note(lines[i])
+		return f
+	}
 	mods, seen := shelf{dir: dir}, witness{}
 	for _, l := range lines {
 		if c := first(lostRe, l); c != "" {

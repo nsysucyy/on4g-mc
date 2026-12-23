@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """把 tests/packs.txt 的真實模組包各開一次，看 mcagent 能不能自己處理到開好。
-用法：tests/packs.py [同時幾台] [只跑名字有這個字的]。在測試機用 root 跑，先 go build -o bin/ ./cmd/mcagent。
+用法：tests/packs.py [同時幾台] [只跑符合的，正規表示式，例如 ^c 是 CurseForge]。在測試機用 root 跑，先 go build -o bin/ ./cmd/mcagent。
 每台大約 2～5 分鐘；紀錄留在 /var/tmp/mcpacks/。有一台沒開好就回傳 1。"""
-import concurrent.futures as cf, hashlib, http.client, json, os, pathlib, shutil, signal, socket, subprocess as sp, sys, tempfile, threading, time
+import concurrent.futures as cf, hashlib, http.client, json, os, pathlib, re, shutil, signal, socket, subprocess as sp, sys, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).parent
-if sp.run(["systemctl", "is-active", "-q", "on4g-mcagent"]).returncode == 0:
+if sp.run(["systemctl", "is-active", "-q", "on4g-mcagent"], stderr=sp.DEVNULL).returncode == 0:
     sys.exit("這台有正式服務在跑，不能測")
 WORK, ONLY = int((sys.argv + ["2"])[1]), (sys.argv + ["", ""])[2]
 LIMIT = 1200  # 一台最多等幾秒
@@ -58,7 +58,7 @@ try:
     for _ in range(100):
         try: api("GET", "/v1/host"); break
         except OSError: time.sleep(.1)
-    lines = [x for x in (HERE / "packs.txt").read_text().splitlines() if x and x[0] != "#" and ONLY in x]
+    lines = [x for x in (HERE / "packs.txt").read_text().splitlines() if x and x[0] != "#" and re.search(ONLY, x)]
     with cf.ThreadPoolExecutor(WORK) as p:
         list(p.map(run, lines))
 finally:

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"on4g-mc/internal/dock"
+	"on4g-mc/internal/doctor"
 	"on4g-mc/internal/spec"
 )
 
@@ -19,7 +20,7 @@ const (
 
 var hints = []struct{ find, reason string }{
 	{"UnsupportedClassVersionError", "Java 版本不合，檢查遊戲版本有沒有選對"},
-	{"OutOfMemoryError", "記憶體不夠，調高上限或減少模組"},
+	{"OutOfMemoryError", doctor.Memory},
 	{"Unable to locate requested project", "找不到這個模組包，檢查網址有沒有貼對"},
 	{"No files are available for the project", "這個模組包沒有這個遊戲版本，到模組包頁面看它支援哪些版本"},
 	{"not available from ", "沒有這個遊戲版本可以裝，換一個版本試試"},
@@ -45,7 +46,7 @@ func Classify(i dock.Info, installedOnce bool, last []string, now time.Time) (st
 		return "installing", ""
 	}
 	if i.OOM {
-		return "error", "記憶體不夠，調高上限或減少模組"
+		return "error", doctor.Memory
 	}
 	if !i.Exists || i.StartedAt == 0 || i.ExitCode == 0 {
 		return "stopped", ""
