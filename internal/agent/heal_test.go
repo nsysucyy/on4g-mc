@@ -101,6 +101,38 @@ func TestHealStillTalking(t *testing.T) {
 	}
 }
 
+// 拿掉後又被裝回來：試幾次就停，不要一直重開。
+func TestHealComesBack(t *testing.T) {
+	w, s, _ := packed(t)
+	w.d.log = badMod
+	for range 12 {
+		must(t, os.WriteFile(filepath.Join(w.k.data, "mods/hud-1.jar"), []byte("x"), 0o644))
+		w.exit(s.ID, 1)
+		w.a.Sample(ctx)
+	}
+	if st := w.wait(t, s.ID, "error"); w.d.starts > 6 || !strings.Contains(st.Reason, "又被裝回來") || len(st.Dropped) != 1 {
+		t.Errorf("開了 %d 次 %+v", w.d.starts, st)
+	}
+}
+
+// 管理員把拿掉的傳回來，就照管理員的。
+func TestHealAdminPutsBack(t *testing.T) {
+	w, s, _ := packed(t)
+	w.d.log = badMod
+	w.exit(s.ID, 1)
+	w.a.Sample(ctx)
+	must(t, w.a.PutFile(s.ID, "mods/hud-1.jar", strings.NewReader("新的")))
+	w.d.log = bootLine
+	if st := w.wait(t, s.ID, "installing"); len(st.Dropped) != 0 {
+		t.Errorf("%+v", st)
+	}
+	must(t, w.a.Restart(ctx, s.ID))
+	w.a.Drain()
+	if !w.has("mods/hud-1.jar") || len(w.last().Removed)+len(w.last().Skip) != 0 {
+		t.Errorf("%+v", w.last())
+	}
+}
+
 // 自己結束的馬上處理。Forge 當掉有時候也說是正常結束（0）。
 func TestHealExited(t *testing.T) {
 	for _, code := range []int{0, 1} {
@@ -152,6 +184,23 @@ func TestHealGiveUp(t *testing.T) {
 	if st := w.wait(t, s.ID, "installing"); st.Reason != "" {
 		t.Errorf("%+v", st)
 	}
+}
+
+// 當掉卻說是正常結束，又看不出是誰：不能只顯示已關機。
+func TestHealUnknownExitZero(t *testing.T) {
+	w, s, _ := packed(t)
+	w.d.log = bootLine + "[main/ERROR] [minecraft/Main]: Failed to start the minecraft server\njava.lang.IllegalStateException: 怪事\n"
+	w.exit(s.ID, 0)
+	w.a.Sample(ctx)
+	if st := w.wait(t, s.ID, "error"); st.Reason == "" || !strings.Contains(strings.Join(st.LastLines, "\n"), "怪事") {
+		t.Errorf("%+v", st)
+	}
+	// 沒當掉的正常結束（例如主控台打 stop）還是已關機
+	w, s, _ = packed(t)
+	w.d.log = bootLine
+	w.exit(s.ID, 0)
+	w.a.Sample(ctx)
+	w.wait(t, s.ID, "stopped")
 }
 
 func TestHealLeavesAlone(t *testing.T) {

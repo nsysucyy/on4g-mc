@@ -149,8 +149,13 @@ func TestEnv(t *testing.T) {
 	has(s.Env(), "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL=https://www.curseforge.com/minecraft/modpacks/x")
 	// 自動處理過的：漏裝的要補、拿掉的不要補回來；作者只發測試版的也要裝得起來
 	s.Need, s.Removed = []string{"fabric_api", "athena"}, []string{"mods/a.jar", "mods/b.jar"}
-	has(s.Env(), "CF_FORCE_INCLUDE_MODS=fabric-api\nathena", "CF_IGNORE_MISSING_FILES=mods/a.jar\nmods/b.jar")
+	s.Skip = map[string]string{"mods/b.jar": "b-mod", "mods/a.jar": "a-mod"}
+	has(s.Env(), "CF_FORCE_INCLUDE_MODS=fabric-api\nathena", "CF_IGNORE_MISSING_FILES=mods/a.jar\nmods/b.jar",
+		"CF_EXCLUDE_MODS=a-mod\nb-mod", "CF_OVERRIDES_EXCLUSIONS=mods/a.jar\nmods/b.jar")
 	s.Kind = "modrinth"
 	has(s.Env(), "MODRINTH_MODPACK_VERSION_TYPE=alpha+", "MODRINTH_IGNORE_MISSING_FILES=mods/a.jar\nmods/b.jar",
-		`MODRINTH_FORCE_INCLUDE_FILES=/(?i)(^|\/)fabric[-_ .]?api/`+"\n"+`/(?i)(^|\/)athena/`)
+		`MODRINTH_FORCE_INCLUDE_FILES=/(?i)(^|\/)fabric[-_ .]?api/`+"\n"+`/(?i)(^|\/)athena/`,
+		`MODRINTH_EXCLUDE_FILES=/(^|\/)mods/a\.jar$/`+"\n"+`/(^|\/)mods/b\.jar$/`, "MODRINTH_OVERRIDES_EXCLUSIONS=mods/a.jar\nmods/b.jar")
+	s.Removed = []string{"mods/[x]a,b#c*+1.jar"} // 檔名裡的符號不能變成分隔或萬用字元
+	has(s.Env(), `MODRINTH_EXCLUDE_FILES=/(^|\/)mods/\[x\]a.b.c\*\+1\.jar$/`, "MODRINTH_OVERRIDES_EXCLUSIONS=mods/[x]a?b?c?+1.jar")
 }

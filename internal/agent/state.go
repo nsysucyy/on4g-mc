@@ -14,6 +14,7 @@ const (
 	patience = 30 * time.Minute // 大型模組包第一次安裝會很久
 	maxLines = 20
 	maxRunes = 500
+	unknown  = "啟動失敗，看下面最後幾行"
 )
 
 var hints = []struct{ find, reason string }{
@@ -55,7 +56,7 @@ func Classify(i dock.Info, installedOnce bool, last []string, now time.Time) (st
 			return "error", h.reason
 		}
 	}
-	return "error", "啟動失敗，看下面最後幾行"
+	return "error", unknown
 }
 
 func lastLines(r io.Reader) []string {

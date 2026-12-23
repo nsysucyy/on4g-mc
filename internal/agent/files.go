@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 
 	"on4g-mc/internal/dock"
+	"on4g-mc/internal/doctor"
 	"on4g-mc/internal/spec"
 )
 
@@ -126,23 +128,39 @@ func (a *Agent) PutFile(id, p string, in io.Reader) error {
 	if err := root.Rename(tmp, p); err != nil {
 		return explain(err)
 	}
-	return a.removed(id, p, false)
+	return a.removed(id, p, "", false)
 }
 
 // removed 記下模組包裡被刪掉的檔案，下次開機安裝程式才不會補回來。
-func (a *Agent) removed(id, p string, gone bool) error {
+func (a *Agent) removed(id, p, slug string, gone bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r, err := a.get(id)
 	if err != nil || r.Server.Kind != spec.Modrinth && r.Server.Kind != spec.CurseForge || slices.Contains(r.Server.Removed, p) == gone {
 		return err
 	}
-	l := slices.DeleteFunc(slices.Clone(r.Server.Removed), func(x string) bool { return x == p })
 	if gone {
-		l = append(l, p)
+		r.Server.Removed = append(slices.Clone(r.Server.Removed), p)
+		r.skip(p, slug)
+	} else {
+		r.Server.Removed = slices.DeleteFunc(slices.Clone(r.Server.Removed), func(x string) bool { return x == p })
+		r.Dropped = slices.DeleteFunc(slices.Clone(r.Dropped), func(m doctor.Mod) bool { return m.File == p })
+		r.skip(p, "")
 	}
-	r.Server.Removed, r.Stale = l, true
+	r.Stale = true
 	return a.save()
+}
+
+// skip 記下這個檔案在 CurseForge 上的名字，空的是忘掉。每次都換新的 map，舊的可能正在被別人讀。
+func (r *record) skip(p, slug string) {
+	m := maps.Clone(r.Server.Skip)
+	if m == nil {
+		m = map[string]string{}
+	}
+	if delete(m, p); slug != "" {
+		m[p] = slug
+	}
+	r.Server.Skip = m
 }
 
 // RemoveFile 刪一個檔案；資料夾要是空的。
@@ -155,10 +173,11 @@ func (a *Agent) RemoveFile(id, p string) error {
 	if p == "." {
 		return spec.Say("不能動這個檔案")
 	}
+	mod, _ := doctor.Read(root, p)
 	if err := root.Remove(p); errors.Is(err, syscall.ENOTEMPTY) {
 		return spec.Say("資料夾裡還有東西，先刪裡面的")
 	} else if err != nil {
 		return explain(err)
 	}
-	return a.removed(id, p, true)
+	return a.removed(id, p, mod.Slug, true)
 }

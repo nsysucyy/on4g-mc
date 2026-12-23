@@ -81,6 +81,7 @@ type record struct {
 
 	Dropped []doctor.Mod `json:"dropped,omitempty"` // 自動拿掉的模組
 	Heals   int          `json:"heals"`             // 這次自動處理了幾輪
+	Back    int          `json:"back"`              // 拿掉的又出現，連續幾輪了
 	Why     string       `json:"why,omitempty"`     // 看紀錄得到的失敗原因；再開一次就清掉
 	Lines   []string     `json:"lines,omitempty"`
 
@@ -366,7 +367,7 @@ func (a *Agent) Start(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	r.Tries, r.Heals = 0, 0
+	r.Tries, r.Heals, r.Back = 0, 0, 0
 	return a.start(context.WithoutCancel(ctx), r)
 }
 
@@ -472,7 +473,7 @@ func (a *Agent) halt(id string, again, slept bool) error {
 			}
 		}
 		if err == nil && again {
-			r.Tries, r.Heals = 0, 0
+			r.Tries, r.Heals, r.Back = 0, 0, 0
 			err = a.start(ctx, r)
 		}
 		if err != nil {
@@ -538,9 +539,13 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		if err != nil {
 			return st, false, false, err
 		}
-		st = spec.Status{ID: id, Bundle: b, Backups: bs, Dropped: []string{}, Added: append([]string{}, r.Server.Need...), LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
+		st = spec.Status{ID: id, Bundle: b, Backups: bs, Dropped: []string{}, Short: []string{}, Added: append([]string{}, r.Server.Need...), LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
 		for _, m := range r.Dropped {
-			st.Dropped = append(st.Dropped, m.Name)
+			if m.Short {
+				st.Short = append(st.Short, m.Name)
+			} else {
+				st.Dropped = append(st.Dropped, m.Name)
+			}
 		}
 		if i.Running {
 			st.StartedAt, st.MemUsedMB, st.CPUPercent = i.StartedAt, use.MemMB, use.CPU

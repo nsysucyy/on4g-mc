@@ -86,6 +86,9 @@ func TestReal(t *testing.T) {
 		{"forge-window.log", map[string][]byte{"mods/check.jar": jar(t, window)}, false, []string{"mods/check.jar"}, nil},
 		{"neoforge-module.log", map[string][]byte{"mods/veil.jar": jar(t, forge("veil", "Veil")), "mods/replay.jar": jar(t, map[string]string{"META-INF/jars/lwjgl-tinyexr-3.3.1.jar": "x"})}, true, []string{"mods/replay.jar"}, nil},
 		{"fabric-mixin.log", map[string][]byte{"mods/Palladium.jar": jar(t, fabric("palladium", "Palladium")), "mods/nice.jar": jar(t, fabric("nicerportals", "Nicer Portals")), "mods/comforts.jar": jar(t, fabric("comforts", "Comforts"))}, true, []string{"mods/Palladium.jar"}, nil},
+		// 少了 FTB Library、Balm：靠它們的兩個都不可能載入；FTB Quests 不相干
+		{"fabric-nolib.log", map[string][]byte{"mods/certain.jar": jar(t, fabric("certain_questing_additions", "Certain Questing Additions")), "mods/netherportalfix-fabric-1.20-13.0.2.jar": jar(t, fabric("netherportalfix", "NetherPortalFix")), "mods/quests.jar": jar(t, fabric("ftbquests", "FTB Quests"))}, true, []string{"mods/certain.jar", "mods/netherportalfix-fabric-1.20-13.0.2.jar"}, nil},
+		{"fabric-lang.log", map[string][]byte{"mods/freeze.jar": jar(t, map[string]string{"assets/example_mod/lang/en_us.json": ""}), "mods/fine.jar": jar(t, map[string]string{"assets/fine/lang/en_us.json": "{}"})}, true, []string{"mods/freeze.jar"}, nil},
 		{"fabric-missing.log", map[string][]byte{"mods/cobblefurnies.jar": jar(t, fabric("cobblefurnies", "CobbleFurnies"))}, true, nil, []string{"athena", "fusion"}},
 	}
 	for _, c := range cases {
@@ -95,6 +98,63 @@ func TestReal(t *testing.T) {
 		}
 		if got.Why == "" || len(got.Lines) == 0 {
 			t.Errorf("%s：沒有講原因 %+v", c.log, got)
+		}
+	}
+}
+
+// 少的東西其實有裝（可能包在別的模組裡），那就是別的毛病，不能拿掉。
+func TestLibraryPresent(t *testing.T) {
+	lib := jar(t, map[string]string{"dev/ftb/mods/ftblibrary/config/ui/EditConfigScreen.class": "x", "net/blay09/mods/balm/api/Balm.class": "x"})
+	for name, m := range map[string][]byte{"直接裝": lib, "包在裡面": jar(t, map[string]string{"META-INF/jars/lib.jar": string(lib)})} {
+		got := Look(log(t, "fabric-nolib.log"), folder(t, map[string][]byte{"mods/certain.jar": jar(t, fabric("certain_questing_additions", "Certain Questing Additions")), "mods/lib.jar": m}), nil, nil)
+		if len(got.Drop) != 0 || !strings.Contains(got.Why, "Certain Questing Additions") {
+			t.Errorf("%s：%+v", name, got)
+		}
+	}
+}
+
+// 沒寫是哪個模組，但當掉的原因是少了沒裝的東西。沒讓遊戲當掉的錯誤不算。
+func TestFatalMissing(t *testing.T) {
+	r := folder(t, map[string][]byte{"mods/shop-1.jar": jar(t, map[string]string{"cool/shop/Shop.class": "x"}), "mods/jei-2.jar": jar(t, map[string]string{"cool/jei/Plugin.class": "x"})})
+	l := `[12:00:00] [main/ERROR] [jei/]: 外掛載入失敗，跳過
+java.lang.NoClassDefFoundError: some/other/Thing
+	at cool.jei.Plugin.load(Plugin.java:1) ~[jei-2.jar%23700!/:?] {}
+[12:00:01] [main/ERROR] [minecraft/Main]: Failed to start the minecraft server
+java.lang.NoClassDefFoundError: big/library/Api
+	at cool.shop.Shop.start(Shop.java:5) ~[shop-1.jar%23683!/:?] {re:mixin}
+	at net.minecraft.server.Main.main(Main.java:1) ~[server.jar%2355!/:?] {}
+`
+	if got := Look(l, r, nil, nil); !slices.Equal(files(got.Drop), []string{"mods/shop-1.jar"}) || !got.Drop[0].Short {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 為什麼拿掉，要跟玩家講的話不一樣：少了別的模組的，玩家電腦可能也要拿掉。
+func TestShort(t *testing.T) {
+	r := folder(t, map[string][]byte{"mods/certain.jar": jar(t, fabric("certain_questing_additions", "Certain"))})
+	if got := Look(log(t, "fabric-nolib.log"), r, nil, nil); len(got.Drop) != 1 || !got.Drop[0].Short {
+		t.Errorf("%+v", got.Drop)
+	}
+	r = folder(t, map[string][]byte{"mods/cobblefurnies.jar": jar(t, fabric("cobblefurnies", "CobbleFurnies"))})
+	if got := Look(log(t, "fabric-missing.log"), r, []string{"athena", "fusion"}, nil); len(got.Drop) != 1 || !got.Drop[0].Short {
+		t.Errorf("%+v", got.Drop)
+	}
+	r = folder(t, map[string][]byte{"mods/citresewn-1.20.1-5.jar": jar(t, forge("citresewn", "CIT Resewn"))})
+	if got := Look(log(t, "forge-hang.log"), r, nil, nil); len(got.Drop) != 1 || got.Drop[0].Short {
+		t.Errorf("%+v", got.Drop)
+	}
+}
+
+// CurseForge 的安裝程式只認網站上的名字：從模組自己寫的網址看，沒寫就猜 id。
+func TestSlug(t *testing.T) {
+	a := forge("citresewn", "CIT")
+	a["META-INF/mods.toml"] += "displayURL=\"https://www.curseforge.com/minecraft/mc-mods/cit-resewn-forge\"\n"
+	b := fabric("fabric_thing", "B")
+	b["fabric.mod.json"] = strings.Replace(b["fabric.mod.json"], "{", `{"contact":{"homepage":"https:\/\/www.curseforge.com\/minecraft\/mc-mods\/b-mod"},`, 1)
+	r := folder(t, map[string][]byte{"mods/a.jar": jar(t, a), "mods/b.jar": jar(t, b), "mods/c.jar": jar(t, forge("cool_hud", "C")), "mods/d.jar": []byte("壞檔")})
+	for p, want := range map[string]string{"mods/a.jar": "cit-resewn-forge", "mods/b.jar": "b-mod", "mods/c.jar": "cool-hud", "mods/d.jar": "", "mods/none.jar": ""} {
+		if m, _ := Read(r, p); m.Slug != want {
+			t.Errorf("%s：%+v", p, m)
 		}
 	}
 }

@@ -15,14 +15,16 @@ import (
 
 // Mod 是一個模組檔。IDs 包含它裡面包的其他模組。
 type Mod struct {
-	File string   `json:"file"` // mods/…
-	Name string   `json:"name"`
-	IDs  []string `json:"ids,omitempty"`
+	File  string   `json:"file"` // mods/…
+	Name  string   `json:"name"`
+	IDs   []string `json:"ids,omitempty"`
+	Slug  string   `json:"slug,omitempty"`  // 在 CurseForge 上的名字，沒寫就用 id 猜
+	Short bool     `json:"short,omitempty"` // 拿掉是因為少了它需要的模組，不是只能裝在玩家電腦
 }
 
 type Finding struct {
 	Dead  bool     // 紀錄說遊戲已經當掉；程式不一定會自己結束
-	Drop  []Mod    // 拿掉就好的：只能裝在玩家電腦，或是靠那些模組的
+	Drop  []Mod    // 拿掉就好的：只能裝在玩家電腦，或是少了別的模組、怎樣都載不起來的
 	Need  []string // 伺服器也要，但安裝程式以為用不到而沒裝的模組 id
 	Why   string   // 給使用者看的原因；空的是看不出來
 	Lines []string // 紀錄裡最關鍵的幾行
@@ -32,7 +34,7 @@ var (
 	bootRe = regexp.MustCompile(`(?m)^.{0,12}\[init\] Running as uid=`)
 	doneRe = regexp.MustCompile(`: Done \([\d.,]+ ?s\)! For help`)
 	ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]|§.")
-	deadRe = regexp.MustCompile(`Failed to start the minecraft server|---- Minecraft Crash Report ----|Incompatible mods found!|Could not execute entrypoint stage|Exception in thread "main"|[Cc]rash report (?:has been )?saved to`)
+	deadRe = regexp.MustCompile(`Failed to start the minecraft server|Minecraft has crashed!|---- Minecraft Crash Report ----|Incompatible mods found!|Could not execute entrypoint stage|Exception in thread "main"|[Cc]rash report (?:has been )?saved to`)
 
 	eventRe = regexp.MustCompile(`^\[[^\]]{1,40}\] ?\[[^\]]*?/?(INFO|WARN|ERROR|FATAL|DEBUG|TRACE)\]|^\[[^\]]{1,80}/(INFO|WARN|ERROR|FATAL|DEBUG|TRACE)\]`)
 	errRe   = regexp.MustCompile(`(?:^|\s)((?:[a-z][\w$]*\.)+[A-Z][\w$]*(?:Exception|Error|Throwable|Failure))\b`)
@@ -44,6 +46,8 @@ var (
 
 	lostRe   = regexp.MustCompile(`(?:Cannot load class|Attempted to load class) (\S+) (?:in environment type SERVER|for invalid dist)`)
 	absentRe = regexp.MustCompile(`(?:NoClassDefFoundError|ClassNotFoundException): ([\w$./]+)`)
+	jarRe    = regexp.MustCompile(`\[([^\[\]:/]+?\.jar)(?:%23\d+!?/?)?:`)
+	supRe    = regexp.MustCompile(`^(\s+)Suppressed: `)
 	mixinRe  = regexp.MustCompile(`([\w.\-]+\.json):[\w.$/]+(?: from mod ([a-z][\w\-]{1,63}))?`)
 
 	fileRe    = regexp.MustCompile(`^\s*Mod [Ff]ile: (?:<?No mod|/data/|\./)?(\S.*?\.jar)`)
@@ -55,6 +59,9 @@ var (
 	moduleRe  = regexp.MustCompile(`FindException: Module (\S+) not found, required by (\S+)`)
 	forgeRe   = regexp.MustCompile(`^\s*Mod ID: '([^']+)', Requested by: '([^']+)'.*Actual version: '\[MISSING\]'`)
 )
+
+// 語言檔是空的：玩家電腦會跳過，伺服器一讀就當
+var langRe = regexp.MustCompile(`Cannot invoke "com\.google\.gson\.JsonObject\.entrySet\(\)"`)
 
 // 這些是遊戲、載入器和 Java 自己的，不是哪個模組的錯。
 var core = []string{"java.", "javax.", "jdk.", "sun.", "com.sun.", "net.minecraft.", "com.mojang.", "cpw.mods.", "net.minecraftforge.", "net.neoforged.",
@@ -102,7 +109,8 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 	}
 
 	var blamed []string // 說不上來能不能拿掉的
-	drop := func(m Mod, line string) {
+	drop := func(m Mod, short bool, line string) {
+		m.Short = short
 		if !slices.ContainsFunc(f.Drop, func(x Mod) bool { return x.File == m.File }) {
 			f.Drop = append(f.Drop, m)
 			f.note(line)
@@ -111,8 +119,11 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 	// blame：log 直接寫了是誰。看得出是少了玩家端的東西才拿掉。
 	blame := func(m Mod, ok bool, name, line string, around []string) {
 		name = cmp.Or(name, m.Name)
-		if ok && m.File != "" && seen.client(around) {
-			drop(m, line)
+		main := chains(around)[0]
+		if ok && m.File != "" && seen.client(main) {
+			drop(m, false, line)
+		} else if _, no := mods.absent(main); no && ok && m.File != "" {
+			drop(m, true, line)
 		} else if name != "" && !slices.Contains(blamed, name) {
 			blamed = append(blamed, name)
 			f.note(line)
@@ -142,6 +153,14 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 			}
 			x, ok := mods.id(m)
 			blame(x, ok, cmp.Or(x.Name, m), strings.TrimSpace(l), ev)
+			for _, c := range chains(ev)[1:] { // 同時出錯的別的模組，一次處理完
+				client := seen.client(c)
+				if line, no := mods.absent(c); no || client {
+					if x, ok := mods.owner(c); ok {
+						drop(x, !client, line)
+					}
+				}
+			}
 		} else if m := moduleRe.FindStringSubmatch(l); m != nil { // 模組裡夾帶的函式庫，少了玩家端才有的部分
 			x, ok := mods.id(m[2])
 			if !ok {
@@ -165,7 +184,7 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 		case len(install) > 0 && !slices.Contains(install, d.need): // 載入器自己算過，補那幾個就夠
 		case slices.Contains(tried, d.need) || slices.Contains(lost, d.need):
 			if m, ok := mods.id(d.by); ok {
-				drop(m, d.by+" 需要 "+d.need)
+				drop(m, slices.Contains(tried, d.need), d.by+" 需要 "+d.need)
 			} else {
 				short = append(short, "「"+d.by+"」需要「"+d.need+"」，但模組包沒有附")
 			}
@@ -175,8 +194,12 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 	}
 
 	if len(f.Drop)+len(blamed)+len(deps) == 0 { // 沒有寫是誰，從當掉的位置找
-		if m, line, ok := mods.crashed(lines, seen); ok {
-			drop(m, line)
+		if m, short, line, ok := mods.crashed(lines, seen); ok {
+			drop(m, short, line)
+		} else if i := slices.IndexFunc(lines, langRe.MatchString); i >= 0 {
+			for _, m := range mods.mute() {
+				drop(m, false, m.Name+" 的語言檔是空的")
+			}
 		}
 	}
 	switch {
@@ -240,6 +263,63 @@ func event(l []string, i int) []string {
 	return append([]string{l[i]}, section(l[i+1:], eventRe)...)
 }
 
+// chains 把一筆錯誤拆成主要的（第一個）和同時發生的其他幾個，每個都有自己的原因。
+func chains(ev []string) [][]string {
+	out, cur, deep := [][]string{nil}, 0, 0
+	for _, l := range ev {
+		if m := supRe.FindStringSubmatch(l); m != nil {
+			out, cur, deep = append(out, nil), len(out), len(m[1])
+		} else if cur > 0 && len(l)-len(strings.TrimLeft(l, "\t ")) < deep {
+			cur = 0
+		}
+		out[cur] = append(out[cur], l)
+	}
+	return out
+}
+
+// absent：出錯是因為少了哪個程式，而且所有模組裡都沒有它，也就是那個模組根本沒裝。
+func (s *shelf) absent(l []string) (line string, ok bool) {
+	for i := len(l) - 1; i >= 0; i-- {
+		c := strings.ReplaceAll(first(absentRe, l[i]), "/", ".")
+		if !strings.Contains(c, ".") || frameRe.MatchString(l[i]) || own(c) {
+			continue
+		}
+		return strings.TrimSpace(l[i]), !s.has(strings.ReplaceAll(c, ".", "/") + ".class")
+	}
+	return "", false
+}
+
+func own(class string) bool {
+	return slices.ContainsFunc(core, func(p string) bool { return strings.HasPrefix(class, p) })
+}
+
+// owner 是出錯的地方屬於哪個模組：從最底層的原因往外找第一個在 mods 裡的。
+func (s *shelf) owner(l []string) (Mod, bool) {
+	at := 0
+	for i, x := range l {
+		if absentRe.MatchString(x) && !frameRe.MatchString(x) {
+			at = i
+		}
+	}
+	for _, part := range [][]string{l[at:], l} {
+		var classes []string
+		for _, x := range part {
+			c := first(frameRe, x)
+			if c == "" || own(c) {
+				continue
+			}
+			if m, ok := s.file(first(jarRe, x)); ok {
+				return m, true
+			}
+			classes = append(classes, strings.ReplaceAll(strings.TrimSuffix(c, "."), ".", "/")+".class")
+		}
+		if m, ok := s.class(classes); ok {
+			return m, true
+		}
+	}
+	return Mod{}, false
+}
+
 // mixin 找是哪個模組改遊戲改到一半出錯；最後面的才是最底層的原因。
 func (s *shelf) mixin(ev []string) (m Mod, line string, ok bool) {
 	for i := len(ev) - 1; i >= 0 && !ok; i-- {
@@ -257,22 +337,33 @@ func (s *shelf) mixin(ev []string) (m Mod, line string, ok bool) {
 }
 
 // crashed 從最後面往前找因為少了玩家端的東西而出錯的地方，回傳那是哪個模組的程式。
-func (s *shelf) crashed(l []string, seen witness) (Mod, string, bool) {
+// 少了別的模組（short）的，要是讓遊戲當掉的那一筆才算：很多模組會試著找選配的東西，找不到就算了。
+func (s *shelf) crashed(l []string, seen witness) (m Mod, short bool, line string, ok bool) {
 	for i := len(l) - 1; i >= 0; i-- {
-		m := errRe.FindStringSubmatch(l[i])
-		if m == nil || frameRe.MatchString(l[i]) {
+		if !errRe.MatchString(l[i]) || frameRe.MatchString(l[i]) {
 			continue
 		}
 		ev := event(l, i)
-		if h := eventRe.FindStringSubmatch(ev[0]); h != nil && cmp.Or(h[1], h[2]) != "ERROR" && cmp.Or(h[1], h[2]) != "FATAL" || !seen.client(ev) {
+		if h := eventRe.FindStringSubmatch(ev[0]); h != nil && cmp.Or(h[1], h[2]) != "ERROR" && cmp.Or(h[1], h[2]) != "FATAL" {
+			continue
+		}
+		if !seen.client(ev) {
+			if !slices.ContainsFunc(ev, deadRe.MatchString) {
+				continue
+			}
+			if line, ok := s.absent(ev); ok {
+				if m, ok := s.owner(ev); ok {
+					return m, true, line, true
+				}
+			}
 			continue
 		}
 		if x, why, ok := s.mixin(ev); ok {
-			return x, why, true
+			return x, false, why, true
 		}
 		var classes []string
 		for _, f := range ev {
-			if c := first(frameRe, f); c != "" && !slices.ContainsFunc(core, func(p string) bool { return strings.HasPrefix(c, p) }) {
+			if c := first(frameRe, f); c != "" && !own(c) {
 				c = strings.ReplaceAll(strings.TrimSuffix(c, "."), ".", "/") + ".class"
 				if !slices.Contains(classes, c) {
 					classes = append(classes, c)
@@ -280,10 +371,10 @@ func (s *shelf) crashed(l []string, seen witness) (Mod, string, bool) {
 			}
 		}
 		if x, ok := s.class(classes); ok {
-			return x, strings.TrimSpace(l[i]), true
+			return x, false, strings.TrimSpace(l[i]), true
 		}
 	}
-	return Mod{}, "", false
+	return Mod{}, false, "", false
 }
 
 // local 把紀錄裡的路徑變成 mods 裡的檔案；不在 mods 裡的不算。

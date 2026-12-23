@@ -1,0 +1,45 @@
+[23:47:11] [main/WARN]: Method overwrite conflict for method_21740 in modernfix-common.mixins.json:perf.remove_biome_temperature_cache.BiomeMixin from mod modernfix, previously written by me.jellysquid.mods.lithium.mixin.world.temperature_cache.BiomeMixin. Skipping method.
+[23:47:11] [main/ERROR]: Minecraft has crashed!
+net.fabricmc.loader.impl.FormattedException: java.lang.ExceptionInInitializerError
+	at net.fabricmc.loader.impl.FormattedException.ofLocalized(FormattedException.java:63) ~[fabric-loader-0.19.3.jar:?]
+	at net.fabricmc.loader.impl.game.minecraft.MinecraftGameProvider.launch(MinecraftGameProvider.java:516) ~[fabric-loader-0.19.3.jar:?]
+	at net.fabricmc.loader.impl.launch.knot.Knot.launch(Knot.java:72) ~[fabric-loader-0.19.3.jar:?]
+	at net.fabricmc.loader.impl.launch.knot.KnotServer.main(KnotServer.java:23) ~[fabric-loader-0.19.3.jar:?]
+	at net.fabricmc.loader.impl.launch.server.FabricServerLauncher.main(FabricServerLauncher.java:69) ~[fabric-loader-0.19.3.jar:?]
+	at net.fabricmc.installer.ServerLauncher.main(ServerLauncher.java:71) ~[fabric-server-mc.1.20.1-loader.0.19.3-launcher.2.0.1.jar:2.0.1]
+Caused by: java.lang.ExceptionInInitializerError
+	at net.minecraft.class_2588.method_11025(class_2588.java:48) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2588.method_27659$mixinextras$wrapped$19(class_2588.java:143) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2588.mixinextras$bridge$method_27659$mixinextras$wrapped$19$20(class_2588.java) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2588.wrapMethod$cee000$crashexploitfixer$limitVisits(class_2588.java:529) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2588.method_27659(class_2588.java) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2561.method_27657(class_2561.java:112) ~[server-intermediary.jar:?]
+	at net.minecraft.class_5348.getString(class_5348.java:91) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2561.getString(class_2561.java:51) ~[server-intermediary.jar:?]
+	at net.minecraft.class_7706.handler$cmc000$fabric-item-group-api-v1$collect(class_7706.java:2708) ~[server-intermediary.jar:?]
+	at net.minecraft.class_7706.method_47334(class_7706.java) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2966.method_12851(class_2966.java:71) ~[server-intermediary.jar:?]
+	at net.minecraft.server.Main.main(Main.java:109) ~[server-intermediary.jar:?]
+	at net.fabricmc.loader.impl.game.minecraft.MinecraftGameProvider.launch(MinecraftGameProvider.java:514) ~[fabric-loader-0.19.3.jar:?]
+	... 4 more
+Caused by: java.lang.NullPointerException: Cannot invoke "com.google.gson.JsonObject.entrySet()" because "$$2" is null
+	at net.minecraft.class_2477.method_29425(class_2477.java:84) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2477.loadFromPath(class_2477.java:574) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2477.redirect$cpf000$fabric-resource-loader-v0$create(class_2477.java:553) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2477.method_29429(class_2477.java:47) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2477.<clinit>(class_2477.java:36) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2588.method_11025(class_2588.java:48) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2588.method_27659$mixinextras$wrapped$19(class_2588.java:143) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2588.mixinextras$bridge$method_27659$mixinextras$wrapped$19$20(class_2588.java) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2588.wrapMethod$cee000$crashexploitfixer$limitVisits(class_2588.java:529) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2588.method_27659(class_2588.java) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2561.method_27657(class_2561.java:112) ~[server-intermediary.jar:?]
+	at net.minecraft.class_5348.getString(class_5348.java:91) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2561.getString(class_2561.java:51) ~[server-intermediary.jar:?]
+	at net.minecraft.class_7706.handler$cmc000$fabric-item-group-api-v1$collect(class_7706.java:2708) ~[server-intermediary.jar:?]
+	at net.minecraft.class_7706.method_47334(class_7706.java) ~[server-intermediary.jar:?]
+	at net.minecraft.class_2966.method_12851(class_2966.java:71) ~[server-intermediary.jar:?]
+	at net.minecraft.server.Main.main(Main.java:109) ~[server-intermediary.jar:?]
+	at net.fabricmc.loader.impl.game.minecraft.MinecraftGameProvider.launch(MinecraftGameProvider.java:514) ~[fabric-loader-0.19.3.jar:?]
+	... 4 more
+2026-12-23T23:47:12.257+0800	WARN	mc-server-runner	Minecraft server failed. Inspect logs above for errors that indicate cause. DO NOT report this line as an error.	{"exitCode": 1}

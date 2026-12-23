@@ -24,6 +24,27 @@ type shelf struct {
 	dir  *os.Root
 	list []Mod
 	read bool
+	seen map[string]bool // has 查過的
+}
+
+// Read 讀一個模組檔的名字和 id。
+func Read(dir *os.Root, p string) (Mod, bool) { return (&shelf{dir: dir}).file(p) }
+
+// load 填上名字、id 和 CurseForge 上的名字。
+func (s *shelf) load(m *Mod) {
+	s.open(m.File, func(z *zip.Reader) {
+		m.Name, m.IDs = describe(z, 0)
+		for _, f := range z.File {
+			switch f.Name {
+			case "META-INF/mods.toml", "META-INF/neoforge.mods.toml", "fabric.mod.json", "quilt.mod.json", "mcmod.info":
+				m.Slug = cmp.Or(m.Slug, first(pageRe, strings.ReplaceAll(string(content(f, maxMeta)), `\/`, "/")))
+			}
+		}
+	})
+	if m.Slug == "" && len(m.IDs) > 0 {
+		m.Slug = strings.ReplaceAll(m.IDs[0], "_", "-")
+	}
+	m.Name = cmp.Or(m.Name, path.Base(m.File))
 }
 
 func (s *shelf) names() (out []string) {
@@ -75,8 +96,7 @@ func (s *shelf) all() []Mod {
 		s.read = true
 		for _, p := range s.names() {
 			m := Mod{File: p}
-			s.open(p, func(z *zip.Reader) { m.Name, m.IDs = describe(z, 0) })
-			m.Name = cmp.Or(m.Name, path.Base(p))
+			s.load(&m)
 			s.list = append(s.list, m)
 		}
 	}
@@ -92,8 +112,7 @@ func (s *shelf) file(p string) (Mod, bool) {
 		return Mod{}, false
 	}
 	m := Mod{File: p}
-	s.open(p, func(z *zip.Reader) { m.Name, m.IDs = describe(z, 0) })
-	m.Name = cmp.Or(m.Name, path.Base(p))
+	s.load(&m)
 	return m, true
 }
 
@@ -132,6 +151,59 @@ func (s *shelf) inner(lib string) (m Mod, ok bool) {
 	return
 }
 
+// has：有沒有哪個模組（或包在它裡面的）有這個檔案。
+func (s *shelf) has(name string) bool {
+	if v, ok := s.seen[name]; ok {
+		return v
+	}
+	var in func(z *zip.Reader, depth int) bool
+	in = func(z *zip.Reader, depth int) bool {
+		return slices.ContainsFunc(z.File, func(f *zip.File) bool {
+			if f.Name == name {
+				return true
+			}
+			if depth > 2 || !strings.HasPrefix(f.Name, "META-INF/") || !strings.HasSuffix(f.Name, ".jar") {
+				return false
+			}
+			b := content(f, maxInner)
+			x, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+			return err == nil && in(x, depth+1)
+		})
+	}
+	found := false
+	for _, p := range s.names() {
+		if found = found || s.scan(p, func(z *zip.Reader) bool { return in(z, 0) }); found {
+			break
+		}
+	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	s.seen[name] = found
+	return found
+}
+
+func (s *shelf) scan(p string, fn func(*zip.Reader) bool) (ok bool) {
+	s.open(p, func(z *zip.Reader) { ok = fn(z) })
+	return
+}
+
+// mute 是語言檔空白的模組。
+func (s *shelf) mute() (out []Mod) {
+	for _, p := range s.names() {
+		if s.scan(p, func(z *zip.Reader) bool {
+			return slices.ContainsFunc(z.File, func(f *zip.File) bool {
+				return strings.HasPrefix(f.Name, "assets/") && strings.HasSuffix(f.Name, "/lang/en_us.json") && f.UncompressedSize64 < 64 && len(bytes.TrimSpace(content(f, 64))) == 0
+			})
+		}) {
+			if m, ok := s.file(p); ok {
+				out = append(out, m)
+			}
+		}
+	}
+	return
+}
+
 // class 找程式在哪個模組裡，前面的優先。
 func (s *shelf) class(want []string) (Mod, bool) {
 	best, file := len(want), ""
@@ -154,6 +226,7 @@ func (s *shelf) class(want []string) (Mod, bool) {
 }
 
 var (
+	pageRe   = regexp.MustCompile(`curseforge\.com/minecraft/mc-mods/([a-z0-9][a-z0-9\-]{1,99})`)
 	tomlID   = regexp.MustCompile(`^\s*modId\s*=\s*["']([a-z][\w\-]{1,63})["']`)
 	tomlName = regexp.MustCompile(`^\s*displayName\s*=\s*["'](.{1,80}?)["']\s*(?:#.*)?$`)
 	jsonID   = regexp.MustCompile(`"id"\s*:\s*"([a-z][\w\-]{1,63})"`)

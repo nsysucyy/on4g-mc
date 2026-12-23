@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 const (
 	maxHeals = 25               // 一次開機最多自動處理幾輪
+	maxBack  = 3                // 拿掉的又被裝回來，最多再拿幾次
 	hangFor  = 10 * time.Second // 說自己當掉之後，紀錄這麼久沒動靜就不等了
 	recent   = 10 * time.Minute // 剛當掉的才處理；很久以前就停著的不要自己開起來
 )
@@ -85,7 +87,11 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 		return false
 	}
 	defer root.Close()
-	f := doctor.Look(a.read(ctx, id, 5000), root, need, lost)
+	text := a.read(ctx, id, 5000)
+	f := doctor.Look(text, root, need, lost)
+	if f.Dead && f.Why == "" && !i.Running && i.ExitCode == 0 { // 當掉卻說是正常結束
+		f.Why, f.Lines = unknown, lastLines(strings.NewReader(text))
+	}
 	if i.Running && !f.Dead {
 		return false
 	}
@@ -100,7 +106,11 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 		return false // 剛好有人按了關機或重開
 	}
 	pack := r.Server.Kind == spec.Modrinth || r.Server.Kind == spec.CurseForge
-	if pack && r.Heals < maxHeals && (len(f.Drop)+len(f.Need) > 0 || len(leftover(root, r.Server.Removed)) > 0) {
+	back := leftover(root, r.Server.Removed)
+	news := len(f.Need) > 0 || slices.ContainsFunc(f.Drop, func(m doctor.Mod) bool { return !slices.Contains(r.Server.Removed, m.File) })
+	if pack && !news && len(back) > 0 && r.Back >= maxBack {
+		f.Why = "「" + path.Base(back[0]) + "」在伺服器上開不起來，拿掉後又被裝回來"
+	} else if pack && r.Heals < maxHeals && (news || len(back) > 0) {
 		if err := a.d.Remove(ctx, id); err != nil { // 先收掉再動檔案，不然安裝程式可能正好放回去
 			log.Printf("%s 自動處理失敗：%v", id, err)
 			return false
@@ -109,6 +119,7 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 			if !slices.Contains(r.Server.Removed, m.File) {
 				r.Server.Removed = append(r.Server.Removed, m.File)
 				r.Dropped = append(r.Dropped, m)
+				r.skip(m.File, m.Slug)
 			}
 		}
 		if len(f.Need) > 0 {
@@ -116,6 +127,9 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 			for _, m := range manifests {
 				root.Remove(m)
 			}
+		}
+		if r.Back++; news {
+			r.Back = 0
 		}
 		r.Heals, r.Tries = r.Heals+1, 0
 		log.Printf("%s 第 %d 次自動處理：%s", id, r.Heals, f.Why)

@@ -4,6 +4,7 @@ package spec
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -35,20 +36,21 @@ const (
 )
 
 type Server struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Owner   string   `json:"owner"`
-	Kind    Kind     `json:"kind"`
-	Version string   `json:"version"` // 遊戲版本，例 1.20.1
-	Pack    string   `json:"pack"`    // modrinth：代號或網址；curseforge：網址；其他留空
-	MemMB   int      `json:"mem_mb"`
-	DiskGB  int      `json:"disk_gb"`
-	CPU     float64  `json:"cpu"`
-	Players []string `json:"players"`           // 進白名單；第一個同時是 OP
-	Public  bool     `json:"public"`            // 有不用登入的狀態頁；只有網頁在用
-	Open    bool     `json:"open"`              // 不用白名單，知道網址的人都能進
-	Removed []string `json:"removed,omitempty"` // 從模組包拿掉的檔案，安裝程式不要補回來；只有 mcagent 在用
-	Need    []string `json:"need,omitempty"`    // 安裝程式漏裝、伺服器也需要的模組 id；只有 mcagent 在用
+	ID      string            `json:"id"`
+	Name    string            `json:"name"`
+	Owner   string            `json:"owner"`
+	Kind    Kind              `json:"kind"`
+	Version string            `json:"version"` // 遊戲版本，例 1.20.1
+	Pack    string            `json:"pack"`    // modrinth：代號或網址；curseforge：網址；其他留空
+	MemMB   int               `json:"mem_mb"`
+	DiskGB  int               `json:"disk_gb"`
+	CPU     float64           `json:"cpu"`
+	Players []string          `json:"players"`           // 進白名單；第一個同時是 OP
+	Public  bool              `json:"public"`            // 有不用登入的狀態頁；只有網頁在用
+	Open    bool              `json:"open"`              // 不用白名單，知道網址的人都能進
+	Removed []string          `json:"removed,omitempty"` // 從模組包拿掉的檔案，安裝程式不要補回來；只有 mcagent 在用
+	Skip    map[string]string `json:"skip,omitempty"`    // 同上，檔案在 CurseForge 上的名字；它的安裝程式不看檔名
+	Need    []string          `json:"need,omitempty"`    // 安裝程式漏裝、伺服器也需要的模組 id；只有 mcagent 在用
 }
 
 type Status struct {
@@ -75,6 +77,7 @@ type Status struct {
 	Bundle     *Bundle  `json:"bundle"` // 打包下載；沒打包過是 null
 	Backups    Backups  `json:"backups"`
 	Dropped    []string `json:"dropped"` // 自動拿掉的模組，在伺服器上開不起來
+	Short      []string `json:"short"`   // 自動拿掉的模組，少了它需要的別的模組
 	Added      []string `json:"added"`   // 自動補回來的
 }
 
@@ -244,6 +247,23 @@ func (s Server) needFiles() (out []string) {
 	return
 }
 
+func each(l []string, f func(string) string) (out []string) {
+	for _, x := range l {
+		out = append(out, f(x))
+	}
+	return
+}
+
+// 光說「缺了不用補」不夠：有的模組包每次開機都會重裝，還要說「不要裝」。
+// exactly 是只比對這個檔案的規則；逗號、# 和換行對安裝程式有特別意思，換成任意一個字。
+func exactly(p string) string {
+	return `/(^|\/)` + strings.NewReplacer(",", ".", "#", ".", "\n", ".").Replace(regexp.QuoteMeta(p)) + "$/"
+}
+
+func glob(p string) string {
+	return strings.NewReplacer(",", "?", "#", "?", "*", "?", "\n", "?").Replace(p)
+}
+
 // needSlugs 猜 CurseForge 上的名字；猜錯了安裝程式只會提醒，不會失敗。
 func (s Server) needSlugs() (out []string) {
 	for _, id := range s.Need {
@@ -277,9 +297,11 @@ func (s Server) Env() []string {
 	case Modrinth: // IGNORE_MISSING：不然刪掉的模組重開後又會被裝回來
 		// alpha+：有正式版就用正式版，作者只發測試版的也裝得起來
 		return append(env, "TYPE=MODRINTH", "MODRINTH_MODPACK="+s.Pack, "MODRINTH_MODPACK_VERSION_TYPE=alpha+",
-			"MODRINTH_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"), "MODRINTH_FORCE_INCLUDE_FILES="+strings.Join(s.needFiles(), "\n"))
+			"MODRINTH_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"), "MODRINTH_EXCLUDE_FILES="+strings.Join(each(s.Removed, exactly), "\n"), "MODRINTH_OVERRIDES_EXCLUSIONS="+strings.Join(each(s.Removed, glob), "\n"),
+			"MODRINTH_FORCE_INCLUDE_FILES="+strings.Join(s.needFiles(), "\n"))
 	case CurseForge:
 		return append(env, "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL="+s.Pack, "CF_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"),
+			"CF_EXCLUDE_MODS="+strings.Join(slices.Sorted(maps.Values(s.Skip)), "\n"), "CF_OVERRIDES_EXCLUSIONS="+strings.Join(each(s.Removed, glob), "\n"),
 			"CF_FORCE_INCLUDE_MODS="+strings.Join(s.needSlugs(), "\n"))
 	}
 	return append(env, "TYPE="+strings.ToUpper(string(s.Kind)))
