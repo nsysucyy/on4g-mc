@@ -50,6 +50,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .world h2 a, .world h1 { color: inherit; text-decoration: none; overflow-wrap: anywhere; }
 .world h2 a::after { content: ""; position: absolute; inset: 0; }
 .world .row button, .world .addr button { position: relative; }
+.share { justify-content: space-between; margin-top: 12px; }
 .title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
 .state { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; }
 .state i { width: 12px; height: 12px; background: var(--on-stone-dim); }

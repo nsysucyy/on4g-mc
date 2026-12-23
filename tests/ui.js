@@ -109,7 +109,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByText('安裝中').first().waitFor();
     await look(p, '5 安裝中');
     await p.getByText('運作中').first().waitFor({ timeout: 12000 });
-    await p.getByRole('button', { name: '複製' }).click();
+    await p.getByRole('button', { name: '複製', exact: true }).click();
     check(await p.evaluate(() => navigator.clipboard.readText()) === name + '.mc.onlte.com', size + '｜複製到的是網址');
     await p.getByLabel('指令').fill('list');
     await p.getByRole('button', { name: '送出' }).click();
@@ -142,11 +142,13 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await open1.locator('.lines').first().getByText('個人在玩').first().waitFor();
     await p.getByLabel(/公開狀態頁/).uncheck();
     await p.getByText('狀態頁關掉了').waitFor();
+    check(await p.getByRole('link', { name: '看公開狀態頁' }).count() === 0, size + '｜沒公開就不給連結');
     await open1.reload();
     await open1.getByText('找不到這個狀態頁').waitFor();
     await look(open1, '17 沒公開');
     await p.getByLabel(/公開狀態頁/).check();
-    await p.getByRole('link', { name: '看狀態頁' }).waitFor();
+    await p.getByRole('button', { name: '複製狀態頁連結' }).click();
+    check(await p.evaluate(() => navigator.clipboard.readText()) === `${base}/#/status/${name}`, size + '｜複製得到狀態頁連結');
     await open1.close();
     await p.getByLabel('知道網址的人').check();
     await p.getByLabel(/遊戲裡的管理者/).fill('');

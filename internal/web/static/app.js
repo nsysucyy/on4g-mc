@@ -340,7 +340,11 @@ function serverPage(id) {
     const off = v.state === 'stopped' || v.state === 'error' && !v.started_at;
     setArt(v.state + minute, () => land(v.id, v.state, v.started_at));
     setTitle(v.state, () => h('div', { class: 'title' }, h('h1', {}, v.name), stateTag(v.state)));
-    setAddr(v.address, () => address(v));
+    setAddr(v.public, () => [address(v), v.public && h('div', { class: 'row share' }, h('a', { href: '#/status/' + v.name }, '看公開狀態頁'),
+      h('button', { type: 'button', class: 'quiet', onclick: async () => {
+        const url = `${location.origin}/#/status/${v.name}`;
+        try { await navigator.clipboard.writeText(url); toast('已複製狀態頁連結，傳給朋友就能看'); } catch { toast(url); }
+      } }, '複製狀態頁連結'))]);
     setInfo(JSON.stringify(v) + minute, () => [v.notice && h('p', { class: 'note' }, v.notice + '，等一下會自動再試。'),
       v.state === 'installing' && h('p', { class: 'note' }, `${minutes(v)}。大型模組包第一次安裝可能要 10 分鐘以上，可以先離開這一頁。`),
       v.state === 'suspended' && h('p', { class: 'note' }, '帳號停權期間不能操作，資料還在。'),
@@ -354,14 +358,13 @@ function serverPage(id) {
       setBox.append(h('dl', { class: 'facts' }, row('類型', KIND[v.kind]), v.pack && row('模組包', v.pack), row('遊戲版本', v.version),
         row('記憶體', gb(v.mem_mb)), row('CPU', v.cpu + ' 核'), row('硬碟', v.disk_gb + ' GB'), v.owner !== me.username && row('擁有者', v.owner)),
         h('p', { class: 'note' }, '版本和資源建好以後不能改。要換的話，先刪掉再開一台。'));
-      const link = h('a', { href: '#/status/' + v.name, hidden: !v.public }, '看狀態頁');
       const pub = h('input', { type: 'checkbox', id: 'public', checked: v.public, onchange: async () => {
         pub.disabled = true;
-        try { await api(`/servers/${id}/public`, { public: pub.checked }); link.hidden = !pub.checked; toast(pub.checked ? '狀態頁公開了' : '狀態頁關掉了'); }
+        try { await api(`/servers/${id}/public`, { public: pub.checked }); await load(); toast(pub.checked ? '狀態頁公開了' : '狀態頁關掉了'); }
         catch (x) { pub.checked = !pub.checked; toast(x.message); }
         pub.disabled = false;
       } });
-      setBox.append(h('div', { class: 'access' }, h('div', { class: 'agree' }, pub, h('label', { for: 'public' }, '公開狀態頁，不用登入就能看')), link));
+      setBox.prepend(h('div', { class: 'access' }, h('div', { class: 'agree' }, pub, h('label', { for: 'public' }, '公開狀態頁，不用登入就能看'))));
       const [box, value] = accessFields(v), err = h('p', { class: 'alert', role: 'alert', hidden: true });
       setBox.prepend(h('form', { class: 'access', noValidate: true, onsubmit: e => {
         e.preventDefault();
