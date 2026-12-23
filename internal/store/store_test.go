@@ -1,9 +1,11 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -31,8 +33,15 @@ func approved(t *testing.T, s *Store, u string, q Quota) {
 	t.Helper()
 	_, err := s.Touch(u, u, u+"@example.org")
 	must(t, err)
-	must(t, s.Apply(u, "想玩", "", 3))
+	must(t, apply(s, u, "想玩", 3))
 	must(t, s.Decide("boss", u, "approve", "", q))
+}
+
+var small = Quota{Servers: 1, MemMB: 4096, DiskGB: 10, CPU: 2}
+
+func apply(s *Store, u, want string, people int) error {
+	_, err := s.Apply(u, want, people, small)
+	return err
 }
 
 func server(i int, owner, name string, mem int) spec.Server {
@@ -49,8 +58,8 @@ func TestApplyFlow(t *testing.T) {
 	if u.Status != "none" {
 		t.Fatalf("新使用者應該是 none：%+v", u)
 	}
-	must(t, s.Apply("amy", "Create", "6 GB", 4))
-	if err := s.Apply("amy", "x", "", 1); !errors.Is(err, ErrState) {
+	must(t, apply(s, "amy", "Create", 4))
+	if err := apply(s, "amy", "x", 1); !errors.Is(err, ErrState) {
 		t.Errorf("待審時再申請：%v", err)
 	}
 	if err := s.Decide("boss", "amy", "deny", " ", Quota{}); err == nil {
@@ -61,7 +70,7 @@ func TestApplyFlow(t *testing.T) {
 	if u.Status != "denied" || u.Reason != "人太多" || u.Name != "Amy 新名字" {
 		t.Errorf("%+v", u)
 	}
-	must(t, s.Apply("amy", "Create", "", 2))
+	must(t, apply(s, "amy", "Create", 2))
 	must(t, s.Decide("boss", "amy", "approve", "", wide))
 	u, _ = s.User("amy")
 	if u.Status != "approved" || u.Quota != wide || u.Reason != "" || u.DecidedBy != "boss" || u.People != 2 || u.DecidedAt == 0 {
@@ -71,7 +80,7 @@ func TestApplyFlow(t *testing.T) {
 	if u, _ = s.User("amy"); u.Status != "suspended" || u.Quota != wide {
 		t.Errorf("停權要保留額度：%+v", u)
 	}
-	if err := s.Apply("amy", "x", "", 1); !errors.Is(err, ErrState) {
+	if err := apply(s, "amy", "x", 1); !errors.Is(err, ErrState) {
 		t.Errorf("停權不能重新申請繞過：%v", err)
 	}
 	must(t, s.Decide("boss", "amy", "resume", "", Quota{}))
@@ -90,7 +99,7 @@ func TestUsersFilter(t *testing.T) {
 	s := open(t)
 	approved(t, s, "amy", wide)
 	s.Touch("bob", "", "")
-	must(t, s.Apply("bob", "x", "", 1))
+	must(t, apply(s, "bob", "x", 1))
 	p, err := s.Users("pending")
 	must(t, err)
 	all, _ := s.Users("")
@@ -110,11 +119,11 @@ func TestCreateNeedsApproval(t *testing.T) {
 	check("不存在")
 	s.Touch("amy", "", "")
 	check("none")
-	must(t, s.Apply("amy", "x", "", 1))
+	must(t, apply(s, "amy", "x", 1))
 	check("pending")
 	must(t, s.Decide("b", "amy", "deny", "no", Quota{}))
 	check("denied")
-	must(t, s.Apply("amy", "x", "", 1))
+	must(t, apply(s, "amy", "x", 1))
 	must(t, s.Decide("b", "amy", "approve", "", wide))
 	must(t, s.Decide("b", "amy", "suspend", "x", Quota{}))
 	check("suspended")
@@ -209,7 +218,7 @@ func TestLowerQuotaKeepsServers(t *testing.T) {
 func TestBadQuota(t *testing.T) {
 	s := open(t)
 	s.Touch("amy", "", "")
-	must(t, s.Apply("amy", "x", "", 1))
+	must(t, apply(s, "amy", "x", 1))
 	if err := s.Decide("b", "amy", "approve", "", Quota{Servers: -1, MemMB: 1, DiskGB: 1, CPU: 1}); err == nil {
 		t.Error("負的額度應該不行")
 	}
@@ -223,5 +232,45 @@ func TestAuditNewestFirst(t *testing.T) {
 	must(t, err)
 	if len(l) != 1 || l[0].Actor != "boss" || l[0].Detail != "1 台" || l[0].At == 0 {
 		t.Errorf("%+v", l)
+	}
+}
+
+// 舊的資料庫沒有新欄位，打開時要補上、資料要在。
+func TestOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.sqlite")
+	db, err := sql.Open("sqlite", path)
+	must(t, err)
+	_, err = db.Exec(schema + `;
+		INSERT INTO users(username,name,email,status,q_servers,q_mem,q_disk,q_cpu) VALUES('amy','Amy','a@x','approved',1,6144,15,2);
+		INSERT INTO servers VALUES('00000000000a','one','amy','vanilla','1.21.1','',2048,5,1,'["Amy_1"]',1,NULL);`)
+	must(t, err)
+	must(t, db.Close())
+	for range 2 {
+		s, err := Open(path)
+		must(t, err)
+		sv, err := s.Server("00000000000a")
+		must(t, err)
+		if sv.Open || len(sv.Players) != 1 {
+			t.Errorf("舊的伺服器還是要名單：%+v", sv)
+		}
+		must(t, s.Close())
+	}
+}
+
+func TestAccess(t *testing.T) {
+	s := open(t)
+	approved(t, s, "amy", wide)
+	sv := server(1, "amy", "one", 2048)
+	sv.Open, sv.Players = true, nil
+	must(t, s.CreateServer(sv))
+	if got, _ := s.Server(sv.ID); !got.Open || len(got.Players) != 0 {
+		t.Errorf("%+v", got)
+	}
+	must(t, s.SetAccess(sv.ID, spec.Access{Players: []string{"Bob"}}))
+	if got, _ := s.Server(sv.ID); got.Open || !slices.Equal(got.Players, []string{"Bob"}) {
+		t.Errorf("%+v", got)
+	}
+	if err := s.SetAccess("ffffffffffff", spec.Access{}); !errors.Is(err, ErrNotFound) {
+		t.Error(err)
 	}
 }

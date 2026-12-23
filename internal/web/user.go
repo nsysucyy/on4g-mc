@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,34 +28,43 @@ func (s *Web) me(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.json(w, 200, map[string]any{"username": m.Username, "name": m.Name, "admin": m.Admin, "status": m.Status,
-		"reason": m.Reason, "quota": m.Quota, "used": used, "login_url": s.loginURL()})
+	out := map[string]any{"username": m.Username, "name": m.Name, "admin": m.Admin, "status": m.Status,
+		"reason": m.Reason, "quota": m.Quota, "used": used, "login_url": s.loginURL()}
+	if m.Status == "none" { // 讓申請的人知道多少會直接通過
+		if a, err := s.db.Auto(); err == nil && a.On {
+			out["auto"] = a.Quota
+		}
+	}
+	s.json(w, 200, out)
 }
 
 func (s *Web) apply(w http.ResponseWriter, r *http.Request, m me) {
 	var in struct {
-		Want, Need string
-		People     int
+		Want   string
+		People int
+		Ask    store.Quota
 	}
 	err := decode(w, r, &in)
-	in.Want, in.Need = strings.TrimSpace(in.Want), strings.TrimSpace(in.Need)
+	in.Want = strings.TrimSpace(in.Want)
+	auto := false
 	switch {
 	case err != nil:
 	case in.Want == "" || utf8.RuneCountInString(in.Want) > 500:
 		err = spec.Say("請用 500 字以內說明想玩什麼")
-	case utf8.RuneCountInString(in.Need) > 500:
-		err = spec.Say("資源需求請寫在 500 字以內")
 	case in.People < 1 || in.People > 50:
 		err = spec.Say("人數請填 1 到 50")
 	default:
-		err = s.db.Apply(m.Username, in.Want, in.Need, in.People)
+		auto, err = s.db.Apply(m.Username, in.Want, in.People, in.Ask)
 	}
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.audit(m.Username, "apply", m.Username, "")
-	s.mailApplied(m.Username, in.Want, in.Need, in.People)
+	s.audit(m.Username, "apply", m.Username, in.Ask.String())
+	if auto {
+		s.audit("系統", "auto", m.Username, in.Ask.String())
+	}
+	s.mailApplied(m.Username, in.Want, in.People, in.Ask, auto)
 	s.json(w, 200, map[string]bool{"ok": true})
 }
 
@@ -145,6 +155,7 @@ func (s *Web) create(w http.ResponseWriter, r *http.Request, m me) {
 		DiskGB  int       `json:"disk_gb"`
 		CPU     float64   `json:"cpu"`
 		Players []string  `json:"players"`
+		Open    bool      `json:"open"`
 		EULA    bool      `json:"eula"`
 	}
 	if err := decode(w, r, &in); err != nil {
@@ -156,7 +167,7 @@ func (s *Web) create(w http.ResponseWriter, r *http.Request, m me) {
 		return
 	}
 	sv := spec.Server{ID: newID(), Name: in.Name, Owner: m.Username, Kind: in.Kind, Version: in.Version, Pack: in.Pack,
-		MemMB: in.MemMB, DiskGB: in.DiskGB, CPU: in.CPU, Players: in.Players}
+		MemMB: in.MemMB, DiskGB: in.DiskGB, CPU: in.CPU, Players: in.Players, Open: in.Open}
 	err := sv.Validate()
 	switch {
 	case err != nil:
@@ -223,6 +234,35 @@ func (s *Web) power(act string) serverHandler {
 		s.audit(m.Username, act, sv.Name, "")
 		s.json(w, 200, map[string]bool{"ok": true})
 	}
+}
+
+// access 改誰可以進來。先改主機，成功了才改名單。
+func (s *Web) access(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
+	var in spec.Access
+	err := decode(w, r, &in)
+	if err == nil {
+		sv.Open, sv.Players = in.Open, in.Players
+		err = sv.Validate()
+	}
+	live := false
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*s.cfg.Wait)
+		defer cancel()
+		live, err = s.api.SetAccess(ctx, sv.ID, in)
+	}
+	if err == nil {
+		err = s.db.SetAccess(sv.ID, in)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	detail := "知道網址的人都可以進"
+	if !in.Open {
+		detail = "只有名單上的 " + strconv.Itoa(len(in.Players)) + " 人可以進"
+	}
+	s.audit(m.Username, "access", sv.Name, detail)
+	s.json(w, 200, map[string]bool{"live": live})
 }
 
 func (s *Web) remove(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {

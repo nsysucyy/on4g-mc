@@ -112,6 +112,14 @@ func TestValidateLimits(t *testing.T) {
 	if err := s.Validate(); err != nil {
 		t.Errorf("剛好在下限應該可以：%v", err)
 	}
+	s.Open, s.Players = true, nil
+	if err := s.Validate(); err != nil {
+		t.Errorf("不用名單時可以不填人：%v", err)
+	}
+	s.Players = []string{"a,b"}
+	if s.Validate() == nil {
+		t.Error("不用名單時，填的名字還是要對")
+	}
 }
 
 func TestEnv(t *testing.T) {
@@ -128,6 +136,13 @@ func TestEnv(t *testing.T) {
 		"ENABLE_WHITELIST=TRUE", "ENFORCE_WHITELIST=TRUE", "WHITELIST=Amy_1", "OPS=Amy_1")
 	s.Players = []string{"Amy_1", "Bob"}
 	has(s.Env(), "WHITELIST=Amy_1,Bob", "OPS=Amy_1")
+	s.Open = true
+	has(s.Env(), "ENABLE_WHITELIST=FALSE", "ENFORCE_WHITELIST=FALSE", "OPS=Amy_1", "ONLINE_MODE=TRUE")
+	s.Players = nil
+	if e := strings.Join(s.Env(), " "); strings.Contains(e, " WHITELIST=") || strings.Contains(e, "OPS=") {
+		t.Error("沒有人就不要給名單：", e)
+	}
+	s.Open, s.Players = false, []string{"Amy_1"}
 	s.Kind, s.Pack = "modrinth", "fabulously-optimized"
 	has(s.Env(), "TYPE=MODRINTH", "MODRINTH_MODPACK=fabulously-optimized")
 	s.Kind, s.Pack = "curseforge", "https://www.curseforge.com/minecraft/modpacks/x"

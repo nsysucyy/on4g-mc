@@ -93,6 +93,10 @@ func (f *fakeAPI) Command(ctx context.Context, id, line string) (string, error) 
 	return "好 " + line, f.do(ctx, "command", id)
 }
 
+func (f *fakeAPI) SetAccess(ctx context.Context, id string, _ spec.Access) (bool, error) {
+	return true, f.do(ctx, "access", id)
+}
+
 type fakeSSO map[string]sso.Who
 
 func (f fakeSSO) Lookup(_ context.Context, tok string) sso.Who { return f[tok] }
@@ -155,11 +159,13 @@ func (s *site) ok(who, method, path, body string) map[string]any {
 	return m
 }
 
+// 申請時要的資源，接在 JSON 後半
+const ask = `"ask":{"servers":1,"mem_mb":4096,"disk_gb":10,"cpu":2}}`
 const quota = `{"quota":{"servers":2,"mem_mb":8192,"disk_gb":30,"cpu":4}}`
 
 func (s *site) approve(who string) {
 	s.t.Helper()
-	s.ok(who, "POST", "/api/apply", `{"want":"Create","need":"","people":3}`)
+	s.ok(who, "POST", "/api/apply", `{"want":"Create","people":3,`+ask)
 	s.ok("boss", "POST", "/api/admin/users/"+who+"/approve", quota)
 }
 
@@ -189,16 +195,16 @@ func TestMe(t *testing.T) {
 func TestApply(t *testing.T) {
 	s := setup(t)
 	for _, bad := range []string{`{"want":" ","people":3}`, `{"want":"x","people":0}`, `{"want":"x","people":51}`,
-		`{"want":"` + strings.Repeat("字", 501) + `","people":1}`, `{"want":"x","need":"` + strings.Repeat("字", 501) + `","people":1}`, `x`} {
+		`{"want":"` + strings.Repeat("字", 501) + `","people":1,` + ask, `{"want":"x","people":1}`, `{"want":"x","people":1,"ask":{"servers":99,"mem_mb":4096,"disk_gb":10,"cpu":2}}`, `{"want":"x","people":0,` + ask, `x`} {
 		if c, _ := s.call("amy", "POST", "/api/apply", bad); c != 400 {
 			t.Errorf("%.40s: %d", bad, c)
 		}
 	}
-	if c, _ := s.call("", "POST", "/api/apply", `{"want":"x","people":1}`); c != 401 {
+	if c, _ := s.call("", "POST", "/api/apply", `{"want":"x","people":1,`+ask); c != 401 {
 		t.Error(c)
 	}
-	s.ok("amy", "POST", "/api/apply", `{"want":"`+strings.Repeat("字", 500)+`","people":50}`)
-	if c, m := s.call("amy", "POST", "/api/apply", `{"want":"x","people":1}`); c != 409 {
+	s.ok("amy", "POST", "/api/apply", `{"want":"`+strings.Repeat("字", 500)+`","people":50,`+ask)
+	if c, m := s.call("amy", "POST", "/api/apply", `{"want":"x","people":1,`+ask); c != 409 {
 		t.Error(c, m)
 	}
 	if c, m := s.call("boss", "POST", "/api/admin/users/amy/deny", `{"reason":""}`); c != 400 || !strings.Contains(m["error"].(string), "原因") {
@@ -586,11 +592,11 @@ func TestMail(t *testing.T) {
 			t.Errorf("%s：%+v", when, l)
 		}
 	}
-	s.ok("amy", "POST", "/api/apply", `{"want":"想玩 Create","people":3}`)
+	s.ok("amy", "POST", "/api/apply", `{"want":"想玩 Create","people":3,`+ask)
 	one("申請", "admin@onlte.com", "想玩 Create")
 	s.ok("boss", "POST", "/api/admin/users/amy/deny", `{"reason":"人太多"}`)
 	one("退回", "amy@onlte.com", "人太多")
-	s.ok("amy", "POST", "/api/apply", `{"want":"x","people":3}`)
+	s.ok("amy", "POST", "/api/apply", `{"want":"x","people":3,`+ask)
 	mails()
 	s.ok("boss", "POST", "/api/admin/users/amy/approve", quota)
 	one("核准", "amy@onlte.com", origin)
@@ -742,5 +748,79 @@ func TestAssetsHaveVersion(t *testing.T) {
 	}
 	if n != 7 {
 		t.Errorf("應該有 7 個引用，找到 %d", n)
+	}
+}
+
+// 管理員可以設：申請的資源在範圍內就直接通過。
+func TestAutoApprove(t *testing.T) {
+	s := setup(t)
+	apply := func(who, a string) string {
+		t.Helper()
+		s.ok(who, "POST", "/api/apply", `{"want":"x","people":3,`+a)
+		return s.ok(who, "GET", "/api/me", "")["status"].(string)
+	}
+	const auto = `{"on":true,"quota":{"servers":1,"mem_mb":4096,"disk_gb":10,"cpu":2}}`
+	if s.ok("amy", "GET", "/api/me", "")["auto"] != nil {
+		t.Error("預設是關的")
+	}
+	if c, _ := s.call("amy", "POST", "/api/admin/auto", auto); c != 403 {
+		t.Error("只有管理員能設：", c)
+	}
+	if c, _ := s.call("boss", "POST", "/api/admin/auto", `{"on":true,"quota":{"servers":0}}`); c != 400 {
+		t.Error("開的時候要有合理的範圍：", c)
+	}
+	s.ok("boss", "POST", "/api/admin/auto", auto)
+	if a := s.ok("boss", "GET", "/api/admin/overview", "")["auto"].(map[string]any); a["on"] != true || a["quota"].(map[string]any)["mem_mb"] != 4096.0 {
+		t.Error("設定要記住：", a)
+	}
+	if s.ok("amy", "GET", "/api/me", "")["auto"] == nil {
+		t.Error("申請的人要看得到多少會直接過")
+	}
+	if got := apply("amy", ask); got != "approved" { // 剛好等於上限
+		t.Error(got)
+	}
+	m := s.ok("amy", "GET", "/api/me", "")
+	if q := m["quota"].(map[string]any); q["mem_mb"] != 4096.0 || q["servers"] != 1.0 || m["auto"] != nil {
+		t.Error("額度就是申請的大小：", m)
+	}
+	s.create("amy", "one")
+	if got := apply("bob", strings.Replace(ask, `"cpu":2`, `"cpu":2.5`, 1)); got != "pending" { // 只有一項超過也要審
+		t.Error(got)
+	}
+	s.ok("boss", "POST", "/api/admin/users/bob/deny", `{"reason":"先不要"}`)
+	if s.ok("bob", "GET", "/api/me", "")["auto"] != nil {
+		t.Error("被退回過的人不會直接過，不要說會")
+	}
+	if got := apply("bob", ask); got != "pending" {
+		t.Error("被退回過就要人來審：", got)
+	}
+}
+
+func TestAccess(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.approve("bob")
+	open := strings.Replace(body("one"), `"players":["Amy_1"]`, `"open":true,"players":[]`, 1)
+	id := s.ok("amy", "POST", "/api/servers", open)["id"].(string)
+	if m := s.ok("amy", "GET", "/api/servers/"+id, ""); m["open"] != true {
+		t.Error(m)
+	}
+	path := "/api/servers/" + id + "/access"
+	if c, _ := s.call("bob", "POST", path, `{"open":true,"players":[]}`); c != 404 {
+		t.Error("別人不能改：", c)
+	}
+	if c, _ := s.call("amy", "POST", path, `{"open":false,"players":[]}`); c != 400 {
+		t.Error("要名單就要有人：", c)
+	}
+	s.ok("amy", "POST", path, `{"open":false,"players":["Cat"]}`)
+	if m := s.ok("amy", "GET", "/api/servers/"+id, ""); m["open"] != false || m["players"].([]any)[0] != "Cat" {
+		t.Error(m)
+	}
+	s.api.fail["access"] = agentclient.ErrDown
+	if c, _ := s.call("amy", "POST", path, `{"open":true,"players":[]}`); c != 503 {
+		t.Error(c)
+	}
+	if m := s.ok("amy", "GET", "/api/servers/"+id, ""); m["open"] != false {
+		t.Error("主機沒改成，名單也不能改")
 	}
 }

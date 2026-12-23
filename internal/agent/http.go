@@ -117,6 +117,15 @@ func Handler(a *Agent) http.Handler {
 		}
 		reply(w, map[string]string{"output": out}, err)
 	})
+	each("POST /v1/servers/{id}/access", func(w http.ResponseWriter, r *http.Request, id string) {
+		var ac spec.Access
+		err := decode(r, &ac)
+		live := false
+		if err == nil {
+			live, err = a.SetAccess(r.Context(), id, ac)
+		}
+		reply(w, map[string]bool{"live": live}, err)
+	})
 	each("GET /v1/servers/{id}/logs", func(w http.ResponseWriter, r *http.Request, id string) {
 		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
 		body, err := a.Logs(r.Context(), id, tail)

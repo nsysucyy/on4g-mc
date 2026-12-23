@@ -3,7 +3,6 @@ package web
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"maps"
 	"net/http"
@@ -22,6 +21,11 @@ func (s *Web) overview(w http.ResponseWriter, r *http.Request, m me) {
 		s.fail(w, err)
 		return
 	}
+	auto, err := s.db.Auto()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Wait)
 	defer cancel()
 	v, notice := s.views(ctx, list)
@@ -31,7 +35,25 @@ func (s *Web) overview(w http.ResponseWriter, r *http.Request, m me) {
 		notice = agentclient.ErrDown.Error()
 	}
 	s.json(w, 200, map[string]any{"host": host, "servers": v, "users": users, "audit": audit,
-		"notice": notice, "default_quota": DefaultQuota})
+		"notice": notice, "default_quota": DefaultQuota, "auto": auto})
+}
+
+func (s *Web) setAuto(w http.ResponseWriter, r *http.Request, m me) {
+	var in store.Auto
+	err := decode(w, r, &in)
+	if err == nil {
+		err = s.db.SetAuto(in)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	detail := "關閉"
+	if in.On {
+		detail = in.Quota.String()
+	}
+	s.audit(m.Username, "setauto", "", detail)
+	s.json(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Web) decide(w http.ResponseWriter, r *http.Request, m me) {
@@ -50,8 +72,7 @@ func (s *Web) decide(w http.ResponseWriter, r *http.Request, m me) {
 	}
 	detail := in.Reason
 	if action == "approve" || action == "quota" {
-		q := in.Quota
-		detail = fmt.Sprintf("%d 台、記憶體 %.4g GB、硬碟 %d GB、%g 核", q.Servers, float64(q.MemMB)/1024, q.DiskGB, q.CPU)
+		detail = in.Quota.String()
 	}
 	s.audit(m.Username, action, user, detail)
 	if action == "suspend" {

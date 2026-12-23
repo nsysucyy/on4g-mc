@@ -43,6 +43,15 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
       }));
       check(r.wide <= 0, `${size}｜${title}：沒有橫向捲動（${r.wide}）`);
       check(!r.small.length, `${size}｜${title}：按得到（至少 44px）${r.small}`);
+      const faint = await p.evaluate(() => { // 字和底色要分得開
+        const rgb = c => c.match(/[\d.]+/g).map(Number), lum = c => { const [r, g, b] = c.slice(0, 3).map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+        return [...document.querySelectorAll('#page *')].filter(e => e.offsetParent && !e.disabled && [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())).filter(e => {
+          let b = e; while (b && (rgb(getComputedStyle(b).backgroundColor)[3] ?? 1) < 1) b = b.parentElement;
+          const x = lum(rgb(getComputedStyle(e).color)), y = lum(b ? rgb(getComputedStyle(b).backgroundColor) : [255, 255, 255]);
+          return (Math.max(x, y) + .05) / (Math.min(x, y) + .05) < 4;
+        }).map(e => e.textContent.trim().slice(0, 14));
+      });
+      check(!faint.length, `${size}｜${title}：字看得清楚 ${faint}`);
       check(!r.missing.length, `${size}｜${title}：像素字不缺字 ${[...new Set(r.missing)].join('')}`);
       if (shots) await p.screenshot({ path: `${shots}/${size}-${title}.png`, fullPage: true });
     };
@@ -116,11 +125,21 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     check(await p.evaluate(() => document.activeElement.textContent) === '重開', size + '｜更新時不搶走焦點');
     check(await p.getByRole('button', { name: '送出' }).evaluate(e => e.getBoundingClientRect().height) < 50, size + '｜按鈕的字不折行');
     await p.getByRole('tab', { name: '設定' }).click();
-    await p.getByText('Amy_1').waitFor();
+    check(await p.getByLabel('一起玩的人').inputValue() === 'Amy_1, Bob', size + '｜設定看得到名單');
     await look(p, '7 設定');
+    await p.getByLabel('知道網址的人').check();
+    await p.getByLabel(/遊戲裡的管理者/).fill('');
+    await p.getByRole('button', { name: '儲存' }).click();
+    await p.getByText('已經生效').waitFor();
+    await p.reload();
+    await p.getByRole('tab', { name: '設定' }).click();
+    check(await p.getByLabel('知道網址的人').isChecked(), size + '｜改成不用名單會記住');
+    await p.getByLabel('名單上的人').check();
+    await p.getByRole('button', { name: '儲存' }).click();
+    await p.getByRole('alert').getByText('Minecraft ID').waitFor();
     await p.goto(base + '/#/');
     await p.locator('.world', { hasText: name }).waitFor();
-    await p.getByText('1 / 2 台').waitFor();
+    check(await p.getByText(/用了 \d/).count() === 0, size + '｜清單不寫用量');
     await look(p, '8 清單');
 
     await boss.goto(base + '/#/admin'); await boss.reload();
@@ -154,6 +173,30 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByText('還沒有伺服器').waitFor();
     check(true, size + '｜刪除後回到清單');
 
+    // 自動核准：範圍內直接過
+    await boss.goto(base + '/#/admin'); await boss.reload();
+    await boss.getByLabel(/直接通過/).check();
+    const autoForm = boss.locator('form', { hasText: '直接通過' });
+    await autoForm.getByLabel('記憶體（GB）').fill('4');
+    await autoForm.getByRole('button', { name: '儲存' }).click();
+    await boss.getByText('自動核准打開了').waitFor();
+    await look(boss, '14 自動核准');
+    const fast = await open(u + '-fast');
+    await fast.getByText('會直接通過').waitFor();
+    await fast.locator('#mem').fill('8');
+    await fast.getByText('要等管理員審核').waitFor();
+    await fast.locator('#mem').fill('4');
+    await fast.getByLabel('想玩什麼').fill('原版生存');
+    await fast.getByLabel('大概幾個人').fill('2');
+    await look(fast, '15 申請會直接過');
+    await fast.getByRole('button', { name: '送出申請' }).click();
+    await fast.getByRole('link', { name: '開一台' }).first().waitFor();
+    check(true, size + '｜範圍內直接通過');
+    await boss.reload();
+    await boss.getByLabel(/直接通過/).uncheck();
+    await autoForm.getByRole('button', { name: '儲存' }).click();
+    await boss.getByText('自動核准關掉了').waitFor();
+
     // 管理員：不受額度限制，可以一直開
     for (const i of [1, 2]) {
       await boss.goto(base + '/#/new');
@@ -170,7 +213,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
       await boss.getByText('安裝中').first().waitFor();
     }
     await boss.goto(base + '/#/');
-    await boss.getByText('不受額度限制').waitFor();
+    await boss.locator('.world').nth(1).waitFor();
     check(await boss.getByRole('link', { name: '開一台' }).count() > 0 && await boss.locator('.world').count() >= 2, size + '｜管理員開了兩台還能再開');
     await look(boss, '13 管理員清單');
 

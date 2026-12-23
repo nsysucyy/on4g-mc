@@ -24,6 +24,9 @@ var ctx = context.Background()
 
 // fakeDock 記住每個容器的狀態，行為跟 Docker 一樣（沒建立就不能開）。
 type fakeDock struct {
+	lines      []string // 下過的指令
+	made       []spec.Server
+	noRcon     bool
 	mu         sync.Mutex
 	c          map[string]dock.Info
 	ips        map[string]string
@@ -52,6 +55,7 @@ func (f *fakeDock) Create(_ context.Context, sv spec.Server, ip, _ string) error
 		return errors.New("docker 壞了")
 	}
 	f.c[sv.ID], f.ips[sv.ID] = dock.Info{Exists: true}, ip
+	f.made = append(f.made, sv)
 	return nil
 }
 func (f *fakeDock) Start(_ context.Context, id string) error {
@@ -93,6 +97,11 @@ func (f *fakeDock) Logs(context.Context, string, int, bool) (io.ReadCloser, erro
 	return io.NopCloser(strings.NewReader(f.log)), nil
 }
 func (f *fakeDock) Command(_ context.Context, _, line string) (string, error) {
+	defer f.lock()()
+	if f.noRcon {
+		return "", errors.New("還沒開好")
+	}
+	f.lines = append(f.lines, line)
 	return "收到 " + line, nil
 }
 func (f *fakeDock) Stats(context.Context, string) (int, float64, error) { return 512, 12.5, nil }
@@ -597,5 +606,65 @@ func TestInternalErrorsHidden(t *testing.T) {
 	Handler(w.a).ServeHTTP(r, httptest.NewRequest("POST", "/v1/servers", strings.NewReader(string(b))))
 	if strings.Contains(r.Body.String(), "docker") || !strings.Contains(r.Body.String(), "主機處理失敗") {
 		t.Errorf("內部錯誤不能外露：%s", r.Body)
+	}
+}
+
+// 改誰可以進來：開著的馬上生效，重開後也照新的。
+func TestAccess(t *testing.T) {
+	w := setup(t)
+	a := sv("a", "one", 2048)
+	a.Players = []string{"Amy_1", "Bob"}
+	must(t, w.a.Create(ctx, a))
+	must(t, w.a.Start(ctx, a.ID))
+	live, err := w.a.SetAccess(ctx, a.ID, spec.Access{Players: []string{"Amy_1", "Cat"}})
+	must(t, err)
+	if want := []string{"whitelist add Cat", "whitelist remove Bob", "deop Bob", "kick Bob", "whitelist on"}; !live || !slices.Equal(w.d.lines, want) {
+		t.Errorf("%v %q", live, w.d.lines)
+	}
+	w.d.lines = nil
+	live, err = w.a.SetAccess(ctx, a.ID, spec.Access{Open: true, Players: []string{"Dan"}})
+	must(t, err)
+	if want := []string{"op Dan", "whitelist off"}; !live || !slices.Equal(w.d.lines, want) {
+		t.Errorf("%v %q", live, w.d.lines)
+	}
+	w.open(t) // mcagent 重開後也要記得
+	must(t, w.a.Restart(ctx, a.ID))
+	w.a.Drain()
+	if last := w.d.made[len(w.d.made)-1]; len(w.d.made) != 2 || !last.Open || last.Players[0] != "Dan" {
+		t.Errorf("重開要用新設定重建容器：%+v", w.d.made)
+	}
+	if i, _ := w.d.Inspect(ctx, a.ID); !i.Running {
+		t.Error("重開後要是開著的")
+	}
+	must(t, w.a.Restart(ctx, a.ID))
+	w.a.Drain()
+	if len(w.d.made) != 2 {
+		t.Error("沒改設定就不用重建")
+	}
+	if len(w.k.trashed) != 0 {
+		t.Error("世界不能動")
+	}
+}
+
+func TestAccessNotRunning(t *testing.T) {
+	w := setup(t)
+	a := sv("a", "one", 2048)
+	must(t, w.a.Create(ctx, a))
+	if _, err := w.a.SetAccess(ctx, a.ID, spec.Access{}); err == nil {
+		t.Error("要名單就不能沒有人")
+	}
+	if _, err := w.a.SetAccess(ctx, a.ID, spec.Access{Open: true, Players: []string{"x\nstop"}}); err == nil {
+		t.Error("名字不對不能下指令")
+	}
+	if live, err := w.a.SetAccess(ctx, a.ID, spec.Access{Open: true}); live || err != nil || len(w.d.lines) != 0 {
+		t.Error("關著：下次開機生效", live, err, w.d.lines)
+	}
+	must(t, w.a.Start(ctx, a.ID))
+	w.d.noRcon = true // 還在安裝
+	if live, err := w.a.SetAccess(ctx, a.ID, spec.Access{Players: []string{"Bob"}}); live || err != nil {
+		t.Error("安裝中：重開後生效", live, err)
+	}
+	if _, err := w.a.SetAccess(ctx, "ffffffffffff", spec.Access{Open: true}); !errors.Is(err, agentclient.ErrNotFound) {
+		t.Error(err)
 	}
 }

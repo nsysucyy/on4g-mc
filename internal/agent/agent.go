@@ -58,6 +58,7 @@ type record struct {
 	Halted    bool        `json:"halted"`    // 是使用者自己關的
 	Drop      bool        `json:"drop"`      // 建立或刪除做到一半；下次啟動時清掉
 	Tries     int         `json:"tries"`     // 失敗後自動重試了幾次
+	Stale     bool        `json:"stale"`     // 設定改過，下次開機要重建容器
 
 	rev int // 每次開關機加一，查狀態時用來發現「查到一半變了」
 }
@@ -331,11 +332,18 @@ func (a *Agent) start(ctx context.Context, r *record) error {
 	if err != nil {
 		return err
 	}
+	if i.Exists && r.Stale { // 設定寫在容器裡，只能重建；世界在硬碟上，不受影響
+		if err := a.d.Remove(ctx, id); err != nil {
+			return err
+		}
+		i.Exists = false
+	}
 	if !i.Exists {
 		if err := a.d.Create(ctx, r.Server, r.IP, dir); err != nil {
 			return err
 		}
 	}
+	r.Stale = false
 	if err := a.d.Start(ctx, id); err != nil {
 		return err
 	}
@@ -573,6 +581,68 @@ func (a *Agent) Command(ctx context.Context, id, line string) (string, error) {
 		return "", err
 	}
 	return a.d.Command(ctx, id, line)
+}
+
+// SetAccess 改誰可以進來。開著的直接下指令，馬上生效；沒開或還在安裝的，下次開機生效。
+func (a *Agent) SetAccess(ctx context.Context, id string, ac spec.Access) (live bool, err error) {
+	ctx = context.WithoutCancel(ctx)
+	old, err := a.keepAccess(id, ac)
+	if err != nil {
+		return false, err
+	}
+	i, err := a.d.Inspect(ctx, id)
+	if err != nil || !i.Running {
+		return false, err
+	}
+	for _, line := range accessLines(old, ac) {
+		if _, err := a.d.Command(ctx, id, line); err != nil {
+			log.Printf("%s 還不能下指令，重開後才會生效：%v", id, err)
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (a *Agent) keepAccess(id string, ac spec.Access) (old spec.Access, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r, err := a.usable(id)
+	if err != nil {
+		return old, err
+	}
+	sv, stale := r.Server, r.Stale
+	old = spec.Access{Open: sv.Open, Players: sv.Players}
+	next := sv
+	next.Open, next.Players = ac.Open, ac.Players
+	if err := next.Validate(); err != nil {
+		return old, err
+	}
+	r.Server, r.Stale = next, true
+	if err := a.save(); err != nil {
+		r.Server, r.Stale = sv, stale
+		return old, err
+	}
+	return old, nil
+}
+
+func accessLines(old, now spec.Access) (l []string) {
+	if len(now.Players) > 0 && (len(old.Players) == 0 || old.Players[0] != now.Players[0]) {
+		l = append(l, "op "+now.Players[0])
+	}
+	if now.Open {
+		return append(l, "whitelist off")
+	}
+	for _, p := range now.Players {
+		if old.Open || !slices.Contains(old.Players, p) {
+			l = append(l, "whitelist add "+p)
+		}
+	}
+	for _, p := range old.Players {
+		if !slices.Contains(now.Players, p) {
+			l = append(l, "whitelist remove "+p, "deop "+p, "kick "+p)
+		}
+	}
+	return append(l, "whitelist on")
 }
 
 // Sample 量一次每台的用量，順便記住哪些已經裝好了、把剛失敗的再試一次。

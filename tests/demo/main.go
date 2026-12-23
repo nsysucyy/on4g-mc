@@ -151,6 +151,14 @@ func (f *fake) Command(_ context.Context, id, line string) (string, error) {
 	})
 }
 
+func (f *fake) SetAccess(_ context.Context, id string, ac spec.Access) (live bool, err error) {
+	err = f.with(id, func(b *box) error {
+		b.sv.Open, b.sv.Players, live = ac.Open, ac.Players, b.state == "running"
+		return nil
+	})
+	return
+}
+
 type cookie struct{}
 
 func (cookie) Lookup(_ context.Context, tok string) sso.Who {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -35,7 +36,7 @@ type User struct {
 	Status    string `json:"status"` // none pending approved denied suspended
 	Reason    string `json:"reason"`
 	Want      string `json:"want"`
-	Need      string `json:"need"`
+	Ask       Quota  `json:"ask"` // 申請時想要的資源
 	People    int    `json:"people"`
 	Quota     Quota  `json:"quota"`
 	AppliedAt int64  `json:"applied_at"`
@@ -57,7 +58,7 @@ const schema = `
 CREATE TABLE IF NOT EXISTS users(
   username TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'none', reason TEXT NOT NULL DEFAULT '',
-  want TEXT NOT NULL DEFAULT '', need TEXT NOT NULL DEFAULT '', people INTEGER NOT NULL DEFAULT 0,
+  want TEXT NOT NULL DEFAULT '', people INTEGER NOT NULL DEFAULT 0,
   q_servers INTEGER NOT NULL DEFAULT 0, q_mem INTEGER NOT NULL DEFAULT 0,
   q_disk INTEGER NOT NULL DEFAULT 0, q_cpu REAL NOT NULL DEFAULT 0,
   applied_at INTEGER NOT NULL DEFAULT 0, decided_at INTEGER NOT NULL DEFAULT 0, decided_by TEXT NOT NULL DEFAULT '');
@@ -70,7 +71,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS servers_name ON servers(name) WHERE deleted_at
 CREATE INDEX IF NOT EXISTS servers_owner ON servers(owner) WHERE deleted_at IS NULL;
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL,
-  action TEXT NOT NULL, target TEXT NOT NULL, detail TEXT NOT NULL);`
+  action TEXT NOT NULL, target TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);`
+
+// added 是上線後才加的欄位，舊的資料庫打開時補上。
+var added = []string{
+	"users ADD COLUMN a_servers INTEGER NOT NULL DEFAULT 0",
+	"users ADD COLUMN a_mem INTEGER NOT NULL DEFAULT 0",
+	"users ADD COLUMN a_disk INTEGER NOT NULL DEFAULT 0",
+	"users ADD COLUMN a_cpu REAL NOT NULL DEFAULT 0",
+	"servers ADD COLUMN open INTEGER NOT NULL DEFAULT 0",
+}
 
 func Open(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", "file:"+path+
@@ -83,16 +94,23 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	for _, c := range added {
+		if _, err := db.Exec("ALTER TABLE " + c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			db.Close()
+			return nil, err
+		}
+	}
 	return &Store{db}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
 
-const userCols = `username,name,email,status,reason,want,need,people,q_servers,q_mem,q_disk,q_cpu,applied_at,decided_at,decided_by`
+const userCols = `username,name,email,status,reason,want,people,q_servers,q_mem,q_disk,q_cpu,a_servers,a_mem,a_disk,a_cpu,applied_at,decided_at,decided_by`
 
 func scanUser(r interface{ Scan(...any) error }) (u User, err error) {
-	err = r.Scan(&u.Username, &u.Name, &u.Email, &u.Status, &u.Reason, &u.Want, &u.Need, &u.People,
-		&u.Quota.Servers, &u.Quota.MemMB, &u.Quota.DiskGB, &u.Quota.CPU, &u.AppliedAt, &u.DecidedAt, &u.DecidedBy)
+	err = r.Scan(&u.Username, &u.Name, &u.Email, &u.Status, &u.Reason, &u.Want, &u.People,
+		&u.Quota.Servers, &u.Quota.MemMB, &u.Quota.DiskGB, &u.Quota.CPU,
+		&u.Ask.Servers, &u.Ask.MemMB, &u.Ask.DiskGB, &u.Ask.CPU, &u.AppliedAt, &u.DecidedAt, &u.DecidedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -130,10 +148,95 @@ func (s *Store) Users(status string) ([]User, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) Apply(username, want, need string, people int) error {
-	r, err := s.db.Exec(`UPDATE users SET status='pending', reason='', want=?, need=?, people=?, applied_at=?
-		WHERE username=? AND status IN ('none','denied')`, want, need, people, time.Now().Unix(), username)
-	return changed(r, err)
+// Auto 是自動核准：第一次申請，而且要的資源每一項都不超過 Quota，就直接通過。
+type Auto struct {
+	On    bool  `json:"on"`
+	Quota Quota `json:"quota"`
+}
+
+func (s *Store) Auto() (Auto, error) { return readAuto(s.db) }
+
+func readAuto(q interface {
+	QueryRow(string, ...any) *sql.Row
+}) (Auto, error) {
+	a := Auto{Quota: Quota{Servers: 1, MemMB: 4096, DiskGB: 15, CPU: 2}} // 還沒設過：關著，先填一個小的
+	var v string
+	err := q.QueryRow(`SELECT value FROM settings WHERE key='auto'`).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(v), &a)
+	}
+	return a, err
+}
+
+func (s *Store) SetAuto(a Auto) error {
+	if err := a.Quota.check(); err != nil {
+		return err
+	}
+	b, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO settings(key,value) VALUES('auto',?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, string(b))
+	return err
+}
+
+func (q Quota) check() error {
+	if q.Servers < 1 || q.MemMB < 1024 || q.DiskGB < 5 || !(q.CPU >= 0.5) {
+		return spec.Say("至少要 1 台、1 GB 記憶體、5 GB 硬碟、0.5 核")
+	}
+	if q.Servers > 50 || q.MemMB > 1<<20 || q.DiskGB > 10000 || q.CPU > 256 {
+		return spec.Say("數字太大了")
+	}
+	return nil
+}
+
+func (q Quota) within(max Quota) bool {
+	return q.Servers <= max.Servers && q.MemMB <= max.MemMB && q.DiskGB <= max.DiskGB && q.CPU <= max.CPU
+}
+
+func (q Quota) String() string {
+	return fmt.Sprintf("%d 台、記憶體 %.4g GB、硬碟 %d GB、%g 核", q.Servers, float64(q.MemMB)/1024, q.DiskGB, q.CPU)
+}
+
+// Apply 送出申請。auto 是直接通過了；被退回過的人一律要人來審。
+func (s *Store) Apply(username, want string, people int, ask Quota) (auto bool, err error) {
+	if err := ask.check(); err != nil {
+		return false, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	u, err := scanUser(tx.QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`, username))
+	if err != nil {
+		return false, err
+	}
+	if u.Status != "none" && u.Status != "denied" {
+		return false, ErrState
+	}
+	limit, err := readAuto(tx)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now().Unix()
+	if _, err := tx.Exec(`UPDATE users SET status='pending', reason='', want=?, people=?, applied_at=?,
+		a_servers=?, a_mem=?, a_disk=?, a_cpu=? WHERE username=?`,
+		want, people, now, ask.Servers, ask.MemMB, ask.DiskGB, ask.CPU, username); err != nil {
+		return false, err
+	}
+	auto = limit.On && u.Status == "none" && ask.within(limit.Quota)
+	if auto {
+		if _, err := tx.Exec(`UPDATE users SET status='approved', q_servers=a_servers, q_mem=a_mem, q_disk=a_disk, q_cpu=a_cpu,
+			decided_at=?, decided_by='自動核准' WHERE username=?`, now, username); err != nil {
+			return false, err
+		}
+	}
+	return auto, tx.Commit()
 }
 
 func changed(r sql.Result, err error) error {
@@ -158,8 +261,8 @@ func (s *Store) Decide(admin, username, action, reason string, q Quota) error {
 	}
 	switch action {
 	case "approve", "quota":
-		if q.Servers < 1 || q.MemMB < 1024 || q.DiskGB < 5 || !(q.CPU >= 0.5) {
-			return spec.Say("額度至少要 1 台、1 GB 記憶體、5 GB 硬碟、0.5 核")
+		if err := q.check(); err != nil {
+			return err
 		}
 		from, to := "pending", "approved"
 		if action == "quota" {
@@ -227,24 +330,27 @@ func (s *Store) create(sv spec.Server, limited bool) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO servers(id,name,owner,kind,version,pack,mem,disk,cpu,players,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, sv.ID, sv.Name, sv.Owner, string(sv.Kind), sv.Version, sv.Pack,
-		sv.MemMB, sv.DiskGB, sv.CPU, string(players), time.Now().Unix()); err != nil {
+	if _, err := tx.Exec(`INSERT INTO servers(id,name,owner,kind,version,pack,mem,disk,cpu,players,open,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, sv.ID, sv.Name, sv.Owner, string(sv.Kind), sv.Version, sv.Pack,
+		sv.MemMB, sv.DiskGB, sv.CPU, string(players), sv.Open, time.Now().Unix()); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-const serverCols = `id,name,owner,kind,version,pack,mem,disk,cpu,players`
+const serverCols = `id,name,owner,kind,version,pack,mem,disk,cpu,players,open`
 
 func scanServer(r interface{ Scan(...any) error }) (sv spec.Server, err error) {
 	var players string
-	err = r.Scan(&sv.ID, &sv.Name, &sv.Owner, &sv.Kind, &sv.Version, &sv.Pack, &sv.MemMB, &sv.DiskGB, &sv.CPU, &players)
+	err = r.Scan(&sv.ID, &sv.Name, &sv.Owner, &sv.Kind, &sv.Version, &sv.Pack, &sv.MemMB, &sv.DiskGB, &sv.CPU, &players, &sv.Open)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sv, ErrNotFound
 	}
 	if err == nil {
 		err = json.Unmarshal([]byte(players), &sv.Players)
+	}
+	if sv.Players == nil {
+		sv.Players = []string{} // 畫面要的是空清單，不是 null
 	}
 	return
 }
@@ -270,6 +376,18 @@ func (s *Store) Servers(owner string) ([]spec.Server, error) {
 		out = append(out, sv)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) SetAccess(id string, ac spec.Access) error {
+	players, err := json.Marshal(ac.Players)
+	if err != nil {
+		return err
+	}
+	r, err := s.db.Exec(`UPDATE servers SET open=?, players=? WHERE id=? AND deleted_at IS NULL`, ac.Open, string(players), id)
+	if err = changed(r, err); errors.Is(err, ErrState) {
+		return ErrNotFound
+	}
+	return err
 }
 
 func (s *Store) DeleteServer(id string) error {

@@ -45,6 +45,7 @@ type Server struct {
 	DiskGB  int      `json:"disk_gb"`
 	CPU     float64  `json:"cpu"`
 	Players []string `json:"players"` // 進白名單；第一個同時是 OP
+	Open    bool     `json:"open"`    // 不用白名單，知道網址的人都能進
 }
 
 type Status struct {
@@ -55,6 +56,12 @@ type Status struct {
 	MemUsedMB  int      `json:"mem_used_mb"`
 	CPUPercent float64  `json:"cpu_percent"`
 	StartedAt  int64    `json:"started_at"`
+}
+
+// Access 是誰可以進來。
+type Access struct {
+	Open    bool     `json:"open"`
+	Players []string `json:"players"`
 }
 
 type Host struct {
@@ -131,7 +138,7 @@ func (s Server) Validate() error {
 	if !(s.CPU >= 0.5) {
 		return Say("CPU 至少要 0.5 核")
 	}
-	if len(s.Players) < 1 || len(s.Players) > 20 {
+	if len(s.Players) < 1 && !s.Open || len(s.Players) > 20 {
 		return Say("請填 1 到 20 個 Minecraft ID")
 	}
 	for _, p := range s.Players {
@@ -178,12 +185,17 @@ func (s Server) Env() []string {
 		"VERSION=" + s.Version,
 		fmt.Sprintf("MEMORY=%dM", s.MemMB*75/100), // 留四分之一給 Java 本身
 		"ONLINE_MODE=TRUE",
-		"ENABLE_WHITELIST=TRUE",
-		"ENFORCE_WHITELIST=TRUE",
-		"WHITELIST=" + strings.Join(s.Players, ","),
-		"OPS=" + s.Players[0],
 		"MOTD=" + s.Name,
 		"TZ=Asia/Taipei",
+	}
+	if s.Open {
+		env = append(env, "ENABLE_WHITELIST=FALSE", "ENFORCE_WHITELIST=FALSE")
+	} else { // 名單以網頁上的為準，不然拿掉的人重開後又會回來
+		env = append(env, "ENABLE_WHITELIST=TRUE", "ENFORCE_WHITELIST=TRUE", "EXISTING_WHITELIST_FILE=SYNCHRONIZE",
+			"WHITELIST="+strings.Join(s.Players, ","))
+	}
+	if len(s.Players) > 0 {
+		env = append(env, "OPS="+s.Players[0])
 	}
 	switch s.Kind {
 	case Modrinth:

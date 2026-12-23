@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"on4g-mc/internal/store"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,9 +40,13 @@ func (s *Web) send(m Mail) {
 	}
 }
 
-func (s *Web) mailApplied(user, want, need string, people int) {
-	s.send(Mail{adminMail, "Minecraft 開服申請：" + user,
-		fmt.Sprintf("%s 想開伺服器\n\n想玩：%s\n人數：%d\n資源需求：%s\n\n到這裡審核：%s/#/admin\n", user, want, people, need, s.cfg.Origin)})
+func (s *Web) mailApplied(user, want string, people int, ask store.Quota, auto bool) {
+	subject, todo := "Minecraft 開服申請：", "到這裡審核："
+	if auto {
+		subject, todo = "Minecraft 開服已自動核准：", "在你設的範圍內，已經直接通過，不用處理。要調整或停權到這裡："
+	}
+	s.send(Mail{adminMail, subject + user,
+		fmt.Sprintf("%s 想開伺服器\n\n想玩：%s\n人數：%d\n資源：%s\n\n%s%s/#/admin\n", user, want, people, ask, todo, s.cfg.Origin)})
 }
 
 func (s *Web) mailDecided(user, action, reason string) {

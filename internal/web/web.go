@@ -90,8 +90,10 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 	}
 	s.mux.HandleFunc("POST /api/servers/{id}/delete", s.server(true, s.remove))
 	s.mux.HandleFunc("POST /api/servers/{id}/command", s.server(true, s.command))
+	s.mux.HandleFunc("POST /api/servers/{id}/access", s.server(true, s.access))
 	s.mux.HandleFunc("GET /api/servers/{id}/console", s.server(true, s.console))
 	s.mux.HandleFunc("GET /api/admin/overview", s.admin(s.overview))
+	s.mux.HandleFunc("POST /api/admin/auto", s.admin(s.setAuto))
 	s.mux.HandleFunc("POST /api/admin/users/{user}/{action}", s.admin(s.decide))
 	return s
 }
@@ -216,7 +218,8 @@ func (s *Web) who(r *http.Request) (m me, ok bool, err error) {
 	}
 	u, err := s.db.Touch(w.Username, w.Name, w.Email)
 	if err == nil && w.Admin && u.Status == "none" { // 管理員不用自己審自己
-		if err = s.db.Apply(u.Username, "管理員", "", 1); err == nil {
+		auto := false
+		if auto, err = s.db.Apply(u.Username, "管理員", 1, DefaultQuota); err == nil && !auto {
 			err = s.db.Decide(u.Username, u.Username, "approve", "", DefaultQuota)
 		}
 		if err == nil {

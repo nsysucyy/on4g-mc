@@ -95,6 +95,40 @@ def ping(host):
         return None
 
 
+def whitelist():
+    """白名單可以關掉、再打開、換人，重開後都還在"""
+    def prop(name):
+        text = pathlib.Path(f"/proc/{subprocess.check_output(['docker', 'inspect', '-f', '{{.State.Pid}}', 'mc-' + ids[name]], text=True).strip()}/root/data/server.properties").read_text()
+        return [x for x in text.splitlines() if x.startswith(("white-list=", "enforce-whitelist="))]
+
+    def restart(names):
+        for n in names:
+            api("amy", f"/api/servers/{ids[n]}/restart", {})
+        t, left = time.time(), set(names)
+        time.sleep(4)
+        while left and time.time() - t < 200:
+            left -= {v["name"] for v in api("amy", "/api/servers")[1]["servers"] if v["state"] == "running"}
+            time.sleep(2)
+        check(not left, f"重開好了 {left or ''}")
+
+    def listed(n): return api("amy", f"/api/servers/{ids[n]}/command", {"line": "whitelist list"})[1]["output"]
+    two = ["old", "newest"]
+    for n in two:
+        c, r = api("amy", f"/api/servers/{ids[n]}/access", {"open": True, "players": []})
+        check(c == 200 and r["live"], f"{n} 關掉白名單，馬上生效 {r}")
+    restart(two)
+    for n in two:
+        check("white-list=false" in prop(n) and "enforce-whitelist=true" not in prop(n), f"{n} 重開後還是不用名單 {prop(n)}")
+        c, r = api("amy", f"/api/servers/{ids[n]}/access", {"open": False, "players": ["jeb_"]})
+        check(c == 200 and r["live"] and "jeb_" in listed(n), f"{n} 改回名單並換人 {listed(n)}")
+    restart(two)
+    for n in two:
+        check("white-list=true" in prop(n) and "jeb_" in listed(n) and "Notch" not in listed(n), f"{n} 重開後名單是新的 {prop(n)} {listed(n)}")
+
+
+for x in ("mcagent", "mcweb"):  # 每次都重編，不然會測到上次的舊程式
+    subprocess.run(["go", "build", "-o", str(BIN / x), "./cmd/" + x], check=True, cwd=pathlib.Path(__file__).parent.parent, env=os.environ | {"CGO_ENABLED": "0"})
+
 try:
     subprocess.run([pathlib.Path(__file__).parent.parent / "deploy/firewall.sh"], check=True, env=os.environ | {"MC_PUBLIC_IP": "203.0.113.9"})
     unit = (pathlib.Path(__file__).parent.parent / "deploy/on4g-mc-router.service").read_text()
@@ -105,7 +139,7 @@ try:
     spawn("web", "setpriv", "--reuid=onmc", "--regid=onmc", "--init-groups", "--no-new-privs", BIN / "mcweb", MC_BIND="127.0.0.1:18113", MC_DB=d / "web/mc.sqlite",
           MC_OUTBOX=d / "outbox", MC_SOCK=d / "a.sock", MC_ORIGIN="http://127.0.0.1:18113", SSO_ME_URL="http://127.0.0.1:18188/")
     time.sleep(1.5)
-    check(api("amy", "/api/apply", {"want": "測試", "need": "", "people": 3})[0] == 200, "申請")
+    check(api("amy", "/api/apply", {"want": "測試", "people": 3, "ask": {"servers": 3, "mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "申請")
     check(api("boss", "/api/admin/users/amy/approve", {"quota": {"servers": 3, "mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "核准")
     for name, kind, version, pack in SERVERS:
         c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": pack, "mem_mb": MEM.get(name, 3072), "disk_gb": 5, "cpu": 2 if name == "curse" else 1, "players": ["Notch"], "eula": True})
@@ -122,6 +156,8 @@ try:
     for name in ids:
         got = ping(name + ".mc.onlte.com")
         check(got == name, f"{name}.mc.onlte.com 連到 {got}")
+    if not PACKS:
+        whitelist()
     idle = [socket.create_connection(("127.0.0.1", 25570)) for _ in range(12)]  # 有人掃 port
     t = time.time()
     check(ping(name + ".mc.onlte.com") == name and time.time() - t < 2, f"旁邊有 12 個閒置連線，照樣馬上連到（{time.time() - t:.1f} 秒）")

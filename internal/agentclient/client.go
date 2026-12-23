@@ -25,6 +25,7 @@ type API interface {
 	Host(ctx context.Context) (spec.Host, error)
 	Logs(ctx context.Context, id string, tail int) (io.ReadCloser, error) // 會一直跟著新的輸出
 	Command(ctx context.Context, id, line string) (string, error)
+	SetAccess(ctx context.Context, id string, ac spec.Access) (live bool, err error) // live：已經生效，不用重開
 }
 
 var (
@@ -127,4 +128,9 @@ func (c *Client) Command(ctx context.Context, id, line string) (string, error) {
 	var out struct{ Output string }
 	err := c.call(ctx, "POST", one(id, "/command"), map[string]string{"line": line}, &out)
 	return out.Output, err
+}
+func (c *Client) SetAccess(ctx context.Context, id string, ac spec.Access) (bool, error) {
+	var out struct{ Live bool }
+	err := c.call(ctx, "POST", one(id, "/access"), ac, &out)
+	return out.Live, err
 }
