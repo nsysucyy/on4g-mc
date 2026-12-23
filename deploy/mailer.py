@@ -29,6 +29,7 @@ def load(path, sender):
 def sweep(outbox, sender, send):
     outbox = pathlib.Path(outbox)
     failed = outbox / "failed"
+    stuck = 0
     for path in sorted(outbox.glob("*.json"))[:LIMIT]:
         try:
             msg = load(path, sender)
@@ -40,12 +41,14 @@ def sweep(outbox, sender, send):
         try:
             send(msg)
         except Exception as e:
+            stuck += 1
             print(f"{path.name} 沒寄出去：{type(e).__name__}: {e}")
             if time.time() - path.stat().st_mtime > GIVE_UP:
                 failed.mkdir(exist_ok=True)
                 path.rename(failed / path.name)
             continue
         path.unlink()
+    return stuck
 
 
 def smtp_send(msg):
@@ -59,4 +62,5 @@ def smtp_send(msg):
 
 
 if __name__ == "__main__":
-    sweep(sys.argv[1], os.environ.get("HEALTH_FROM", "health@onlte.com"), smtp_send)
+    # 有信沒寄出去就算失敗，每日健康報告才看得到
+    sys.exit(1 if sweep(sys.argv[1], os.environ.get("HEALTH_FROM", "health@onlte.com"), smtp_send) else 0)

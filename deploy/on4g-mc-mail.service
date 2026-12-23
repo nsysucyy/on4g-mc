@@ -17,5 +17,6 @@ PrivateDevices=yes
 ReadWritePaths=/var/lib/on4g-mc/outbox
 InaccessiblePaths=-/run/on4g-mc -/run/docker.sock
 IPAddressDeny=any
-IPAddressAllow=localhost 192.168.8.200
+# 郵件在 Docker 裡，連 192.168.8.200:465 會被轉到它的內部網段（mailu.env 的 SUBNET），兩個都要放行
+IPAddressAllow=localhost 192.168.8.200 192.168.203.0/24
 TimeoutStartSec=120

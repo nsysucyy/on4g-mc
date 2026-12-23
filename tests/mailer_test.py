@@ -29,7 +29,7 @@ class T(unittest.TestCase):
     def test_send_then_delete(self):
         self.put("1-a.json")
         (self.d / "2-b.tmp").write_text("寫到一半")
-        self.run_it()
+        self.assertEqual(self.run_it(), 0)
         self.assertEqual([p.name for p in self.d.iterdir()], ["2-b.tmp"])
         m = self.sent[0]
         self.assertEqual((m["To"], m["Subject"], m["From"]), ("amy@onlte.com", "可以開了", "onlte 開服 <health@onlte.com>"))
@@ -39,7 +39,7 @@ class T(unittest.TestCase):
         self.bad = {"amy@onlte.com"}
         self.put("1-a.json")
         self.put("2-b.json", to="bob@onlte.com")
-        self.run_it()
+        self.assertEqual(self.run_it(), 1, "要回報幾封沒寄出去，服務才會顯示失敗")
         self.assertTrue((self.d / "1-a.json").exists())
         self.assertEqual([m["To"] for m in self.sent], ["bob@onlte.com"], "一封失敗不能擋住別封")
 
