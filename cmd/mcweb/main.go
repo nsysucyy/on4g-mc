@@ -46,12 +46,14 @@ func main() {
 		sso.New(env("SSO_ME_URL", "http://192.168.8.1:8088/api/internal/sso-me")))
 
 	go func() {
+		h.Sample(ctx, time.Now())
 		for t := time.NewTicker(30 * time.Second); ; {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
 				h.Enforce(ctx)
+				h.Sample(ctx, time.Now())
 			}
 		}
 	}()

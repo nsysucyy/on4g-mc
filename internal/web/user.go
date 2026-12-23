@@ -156,6 +156,7 @@ func (s *Web) create(w http.ResponseWriter, r *http.Request, m me) {
 		CPU     float64   `json:"cpu"`
 		Players []string  `json:"players"`
 		Open    bool      `json:"open"`
+		Public  bool      `json:"public"`
 		EULA    bool      `json:"eula"`
 	}
 	if err := decode(w, r, &in); err != nil {
@@ -167,7 +168,7 @@ func (s *Web) create(w http.ResponseWriter, r *http.Request, m me) {
 		return
 	}
 	sv := spec.Server{ID: newID(), Name: in.Name, Owner: m.Username, Kind: in.Kind, Version: in.Version, Pack: in.Pack,
-		MemMB: in.MemMB, DiskGB: in.DiskGB, CPU: in.CPU, Players: in.Players, Open: in.Open}
+		MemMB: in.MemMB, DiskGB: in.DiskGB, CPU: in.CPU, Players: in.Players, Open: in.Open, Public: in.Public}
 	err := sv.Validate()
 	switch {
 	case err != nil:

@@ -26,6 +26,7 @@ var ctx = context.Background()
 type fakeDock struct {
 	lines      []string // 下過的指令
 	made       []spec.Server
+	listed     string // 遊戲裡現在的名單
 	noRcon     bool
 	mu         sync.Mutex
 	c          map[string]dock.Info
@@ -102,6 +103,9 @@ func (f *fakeDock) Command(_ context.Context, _, line string) (string, error) {
 		return "", errors.New("還沒開好")
 	}
 	f.lines = append(f.lines, line)
+	if line == "whitelist list" {
+		return f.listed, nil
+	}
 	return "收到 " + line, nil
 }
 func (f *fakeDock) Stats(context.Context, string) (int, float64, error) { return 512, 12.5, nil }
@@ -618,7 +622,7 @@ func TestAccess(t *testing.T) {
 	must(t, w.a.Start(ctx, a.ID))
 	live, err := w.a.SetAccess(ctx, a.ID, spec.Access{Players: []string{"Amy_1", "Cat"}})
 	must(t, err)
-	if want := []string{"whitelist add Cat", "whitelist remove Bob", "deop Bob", "kick Bob", "whitelist on"}; !live || !slices.Equal(w.d.lines, want) {
+	if want := []string{"whitelist list", "whitelist add Cat", "whitelist remove Bob", "deop Bob", "kick Bob", "whitelist on"}; !live || !slices.Equal(w.d.lines, want) {
 		t.Errorf("%v %q", live, w.d.lines)
 	}
 	w.d.lines = nil
@@ -644,6 +648,21 @@ func TestAccess(t *testing.T) {
 	if len(w.k.trashed) != 0 {
 		t.Error("世界不能動")
 	}
+	// 改回要名單：以前留在遊戲裡的人也要拿掉（1.12 和新版的寫法不同）
+	for _, l := range []string{"There are 3 (out of 0 seen) whitelisted players:Amy_1, jeb_ and Notch", "There are 3 whitelisted player(s): jeb_, Amy_1, Notch"} {
+		must(t, func() error { _, err := w.a.SetAccess(ctx, a.ID, spec.Access{Open: true}); return err }())
+		w.d.lines, w.d.listed = nil, l
+		_, err = w.a.SetAccess(ctx, a.ID, spec.Access{Players: []string{"jeb_"}})
+		must(t, err)
+		for _, want := range []string{"whitelist remove Amy_1", "whitelist remove Notch"} {
+			if !slices.Contains(w.d.lines, want) {
+				t.Errorf("少了 %s：%q", want, w.d.lines)
+			}
+		}
+		if slices.Contains(w.d.lines, "whitelist remove jeb_") {
+			t.Error("還在名單上的不能拿掉")
+		}
+	}
 }
 
 func TestAccessNotRunning(t *testing.T) {
@@ -666,5 +685,37 @@ func TestAccessNotRunning(t *testing.T) {
 	}
 	if _, err := w.a.SetAccess(ctx, "ffffffffffff", spec.Access{Open: true}); !errors.Is(err, agentclient.ErrNotFound) {
 		t.Error(err)
+	}
+}
+
+func TestPlayers(t *testing.T) {
+	w := setup(t)
+	asked := []string{}
+	var mu sync.Mutex
+	w.cfg.Ping = func(_ context.Context, addr string) (int, int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, addr)
+		return 3, 20, nil
+	}
+	w.open(t)
+	a, b := sv("a", "one", 2048), sv("b", "two", 2048)
+	must(t, w.a.Create(ctx, a))
+	must(t, w.a.Create(ctx, b))
+	must(t, w.a.Start(ctx, a.ID))
+	w.d.set(a.ID, dock.Info{Exists: true, Running: true, Health: "healthy", StartedAt: time.Now().Unix()})
+	w.a.Sample(ctx)
+	w.a.Sample(ctx)
+	if len(asked) != 1 || asked[0] != w.d.ips[a.ID]+":25565" {
+		t.Error("只問開好的，而且不要每 5 秒都問：", asked)
+	}
+	l, err := w.a.List(ctx)
+	must(t, err)
+	if l[a.ID].Online != 3 || l[a.ID].MaxPlayers != 20 || l[b.ID].MaxPlayers != 0 {
+		t.Errorf("%+v", l)
+	}
+	must(t, w.a.Stop(ctx, a.ID))
+	if st := w.wait(t, a.ID, "stopped"); st.Online != 0 || st.MaxPlayers != 0 {
+		t.Errorf("關機後沒有人 %+v", st)
 	}
 }

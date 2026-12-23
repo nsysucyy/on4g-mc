@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"on4g-mc/internal/spec"
 )
@@ -271,6 +272,67 @@ func TestAccess(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 	if err := s.SetAccess("ffffffffffff", spec.Access{}); !errors.Is(err, ErrNotFound) {
+		t.Error(err)
+	}
+}
+
+func TestSamples(t *testing.T) {
+	s := open(t)
+	approved(t, s, "amy", wide)
+	sv := server(1, "amy", "one", 2048)
+	must(t, s.CreateServer(sv))
+	now := time.Date(2026, 12, 23, 15, 32, 0, 0, Taipei)
+	put := func(ago time.Duration, up bool, online int) {
+		t.Helper()
+		must(t, s.AddSample(sv.ID, now.Add(-ago), up, online))
+	}
+	put(0, true, 1)
+	put(time.Minute, true, 4) // 同一個 5 分鐘內取最多的
+	put(time.Hour, true, 2)
+	put(2*time.Hour, false, 0)
+	put(24*time.Hour, true, 9) // 不在 24 小時內，但算在昨天
+	put(40*24*time.Hour, true, 7)
+	h, err := s.History(sv.ID, now)
+	must(t, err)
+	if len(h.Hours) != 24 || len(h.Days) != 30 {
+		t.Fatal(len(h.Hours), len(h.Days))
+	}
+	if a, b, c, d := h.Hours[23], h.Hours[22], h.Hours[21], h.Hours[20]; !a.Up || a.Online != 4 || !b.Up || b.Online != 2 || c.Up || !c.Known || d.Known {
+		t.Errorf("%+v %+v %+v %+v", a, b, c, d)
+	}
+	if h.Hours[23].At != time.Date(2026, 12, 23, 15, 0, 0, 0, Taipei).Unix() {
+		t.Error(h.Hours[23])
+	}
+	// 今天三個時段裡有兩個時段是開的，每段 5 分鐘
+	if a, b := h.Days[29], h.Days[28]; a.Minutes != 10 || b.Minutes != 5 || b.At != time.Date(2026, 12, 22, 0, 0, 0, 0, Taipei).Unix() {
+		t.Errorf("%+v %+v", a, b)
+	}
+	if !h.Days[28].Known || h.Days[27].Known {
+		t.Error("沒量到的日子不能說成沒有開")
+	}
+	must(t, s.PruneSamples(now))
+	var n int
+	must(t, s.db.QueryRow(`SELECT COUNT(*) FROM samples`).Scan(&n))
+	if n != 4 {
+		t.Error("超過 31 天的要清掉：", n)
+	}
+}
+
+func TestPublic(t *testing.T) {
+	s := open(t)
+	approved(t, s, "amy", wide)
+	sv := server(1, "amy", "one", 2048)
+	sv.Public = true
+	must(t, s.CreateServer(sv))
+	if got, err := s.ByName("one"); err != nil || !got.Public {
+		t.Error(got, err)
+	}
+	must(t, s.SetPublic(sv.ID, false))
+	if got, _ := s.ByName("one"); got.Public {
+		t.Error("要關得掉")
+	}
+	must(t, s.DeleteServer(sv.ID))
+	if _, err := s.ByName("one"); !errors.Is(err, ErrNotFound) {
 		t.Error(err)
 	}
 }

@@ -824,3 +824,56 @@ func TestAccess(t *testing.T) {
 		t.Error("主機沒改成，名單也不能改")
 	}
 }
+
+// 每台伺服器的公開狀態頁：不用登入，擁有者可以關。
+func TestStatusPage(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.approve("bob")
+	id := s.ok("amy", "POST", "/api/servers", strings.Replace(body("one"), "{", `{"public":true,`, 1))["id"].(string)
+	s.create("amy", "hidden")
+	s.api.mu.Lock()
+	s.api.st[id] = spec.Status{ID: id, State: "running", StartedAt: 1000, Online: 3, MaxPlayers: 20, Reason: "祕密原因", LastLines: []string{"祕密紀錄"}}
+	s.api.mu.Unlock()
+	s.h.Sample(context.Background(), time.Now())
+	calls := len(s.api.seen())
+	w := httptest.NewRecorder()
+	s.h.ServeHTTP(w, s.req("", "GET", "/api/status/one", ""))
+	out := w.Body.String()
+	var m map[string]any
+	json.Unmarshal(w.Body.Bytes(), &m)
+	if w.Code != 200 || m["state"] != "running" || m["online"] != 3.0 || m["max"] != 20.0 || m["address"] != "one.mc.onlte.com" || len(m["hours"].([]any)) != 24 || len(m["days"].([]any)) != 30 {
+		t.Fatal(w.Code, out)
+	}
+	for _, x := range []string{"祕密", "Amy_1", `"amy"`, id, "owner", "players\""} {
+		if strings.Contains(out, x) {
+			t.Errorf("公開頁不能有 %s：%s", x, out)
+		}
+	}
+	if len(s.api.seen()) != calls {
+		t.Error("誰都能開的頁面，不能每次都去問主機")
+	}
+	c1, m1 := s.call("", "GET", "/api/status/hidden", "")
+	c2, m2 := s.call("", "GET", "/api/status/nothere", "")
+	if c1 != 404 || c2 != 404 || m1["error"] != m2["error"] {
+		t.Error("沒公開的要跟不存在一樣：", c1, m1, c2, m2)
+	}
+	path := "/api/servers/" + id + "/public"
+	if c, _ := s.call("bob", "POST", path, `{"public":false}`); c != 404 {
+		t.Error("別人不能改：", c)
+	}
+	s.ok("amy", "POST", path, `{"public":false}`)
+	if c, _ := s.call("", "GET", "/api/status/one", ""); c != 404 {
+		t.Error("關掉就看不到：", c)
+	}
+	s.ok("amy", "POST", path, `{"public":true}`)
+	s.ok("boss", "POST", "/api/admin/users/amy/suspend", `{"reason":"x"}`)
+	if m := s.ok("", "GET", "/api/status/one", ""); m["state"] != "stopped" {
+		t.Error("停權不用讓外人知道：", m["state"])
+	}
+	s.ok("boss", "POST", "/api/admin/users/amy/resume", `{}`)
+	s.h.Sample(context.Background(), time.Now().Add(-time.Hour))
+	if m := s.ok("", "GET", "/api/status/one", ""); m["state"] != "unknown" {
+		t.Error("太久沒更新就說不知道：", m["state"])
+	}
+}

@@ -72,6 +72,10 @@ CREATE INDEX IF NOT EXISTS servers_owner ON servers(owner) WHERE deleted_at IS N
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL,
   action TEXT NOT NULL, target TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS samples(
+  server TEXT NOT NULL, slot INTEGER NOT NULL, up INTEGER NOT NULL, online INTEGER NOT NULL,
+  PRIMARY KEY(server,slot)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS samples_slot ON samples(slot);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);`
 
 // added 是上線後才加的欄位，舊的資料庫打開時補上。
@@ -81,6 +85,7 @@ var added = []string{
 	"users ADD COLUMN a_disk INTEGER NOT NULL DEFAULT 0",
 	"users ADD COLUMN a_cpu REAL NOT NULL DEFAULT 0",
 	"servers ADD COLUMN open INTEGER NOT NULL DEFAULT 0",
+	"servers ADD COLUMN public INTEGER NOT NULL DEFAULT 0",
 }
 
 func Open(path string) (*Store, error) {
@@ -330,19 +335,19 @@ func (s *Store) create(sv spec.Server, limited bool) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO servers(id,name,owner,kind,version,pack,mem,disk,cpu,players,open,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, sv.ID, sv.Name, sv.Owner, string(sv.Kind), sv.Version, sv.Pack,
-		sv.MemMB, sv.DiskGB, sv.CPU, string(players), sv.Open, time.Now().Unix()); err != nil {
+	if _, err := tx.Exec(`INSERT INTO servers(id,name,owner,kind,version,pack,mem,disk,cpu,players,open,public,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, sv.ID, sv.Name, sv.Owner, string(sv.Kind), sv.Version, sv.Pack,
+		sv.MemMB, sv.DiskGB, sv.CPU, string(players), sv.Open, sv.Public, time.Now().Unix()); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-const serverCols = `id,name,owner,kind,version,pack,mem,disk,cpu,players,open`
+const serverCols = `id,name,owner,kind,version,pack,mem,disk,cpu,players,open,public`
 
 func scanServer(r interface{ Scan(...any) error }) (sv spec.Server, err error) {
 	var players string
-	err = r.Scan(&sv.ID, &sv.Name, &sv.Owner, &sv.Kind, &sv.Version, &sv.Pack, &sv.MemMB, &sv.DiskGB, &sv.CPU, &players, &sv.Open)
+	err = r.Scan(&sv.ID, &sv.Name, &sv.Owner, &sv.Kind, &sv.Version, &sv.Pack, &sv.MemMB, &sv.DiskGB, &sv.CPU, &players, &sv.Open, &sv.Public)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sv, ErrNotFound
 	}

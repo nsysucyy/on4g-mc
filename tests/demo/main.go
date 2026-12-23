@@ -28,6 +28,7 @@ type box struct {
 }
 
 type fake struct {
+	db *store.Store
 	mu sync.Mutex
 	m  map[string]*box
 }
@@ -48,6 +49,18 @@ func (f *fake) Create(_ context.Context, sv spec.Server) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.m[sv.ID] = &box{sv: sv, state: "stopped"}
+	if strings.HasPrefix(sv.Name, "create") { // 假的歷史，看圖用
+		for i := range 20 * 24 * 12 {
+			at := time.Now().Add(-time.Duration(i+1) * 5 * time.Minute)
+			h := at.In(store.Taipei).Hour()
+			up := h >= 9 && (at.YearDay()%6 != 0 || h > 18)
+			n := 0
+			if up && h > 14 {
+				n = (at.YearDay()*7+h*5)%6 + h/20
+			}
+			f.db.AddSample(sv.ID, at, up, n)
+		}
+	}
 	return nil
 }
 
@@ -102,6 +115,7 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 		switch b.state {
 		case "running":
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = b.sv.MemMB*68/100, 38+float64(time.Now().Unix()%7), b.started.Unix()
+			st.Online, st.MaxPlayers = 2, 20
 		case "installing":
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = 420, 96, b.started.Unix()
 		case "error":
@@ -178,6 +192,12 @@ func main() {
 	if len(os.Args) > 1 {
 		addr = os.Args[1]
 	}
-	log.Fatal(http.ListenAndServe(addr, web.New(web.Config{Origin: "http://" + addr, Allow: []string{"127.0.0.1"},
-		Outbox: dir, Recheck: 2 * time.Second, Wait: 10 * time.Second}, db, &fake{m: map[string]*box{}}, cookie{})))
+	h := web.New(web.Config{Origin: "http://" + addr, Allow: []string{"127.0.0.1"},
+		Outbox: dir, Recheck: 2 * time.Second, Wait: 10 * time.Second}, db, &fake{db: db, m: map[string]*box{}}, cookie{})
+	go func() {
+		for ; ; time.Sleep(time.Second) {
+			h.Sample(context.Background(), time.Now())
+		}
+	}()
+	log.Fatal(http.ListenAndServe(addr, h))
 }

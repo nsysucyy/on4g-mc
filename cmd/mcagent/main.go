@@ -18,6 +18,7 @@ import (
 	"on4g-mc/internal/agent"
 	"on4g-mc/internal/disk"
 	"on4g-mc/internal/dock"
+	"on4g-mc/internal/mcping"
 )
 
 func env(k, d string) string {
@@ -49,7 +50,7 @@ func main() {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		log.Fatal(err)
 	}
-	cfg := agent.Config{Root: root, PoolMB: pool, Routes: env("MC_ROUTES", "/var/lib/on4g-mc/routes/routes.json")}
+	cfg := agent.Config{Root: root, PoolMB: pool, Ping: mcping.Ping, Routes: env("MC_ROUTES", "/var/lib/on4g-mc/routes/routes.json")}
 	if reload := strings.Fields(env("MC_RELOAD", "systemctl reload on4g-mc-router")); reload[0] != "none" {
 		cfg.Reload = func() error { return run(reload[0], reload[1:]...) }
 	}

@@ -142,7 +142,7 @@ try:
     check(api("amy", "/api/apply", {"want": "測試", "people": 3, "ask": {"servers": 3, "mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "申請")
     check(api("boss", "/api/admin/users/amy/approve", {"quota": {"servers": 3, "mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "核准")
     for name, kind, version, pack in SERVERS:
-        c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": pack, "mem_mb": MEM.get(name, 3072), "disk_gb": 5, "cpu": 2 if name == "curse" else 1, "players": ["Notch"], "eula": True})
+        c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": pack, "mem_mb": MEM.get(name, 3072), "disk_gb": 5, "cpu": 2 if name == "curse" else 1, "players": ["Notch"], "public": True, "eula": True})
         check(c == 200 and not r["notice"], f"建立 {name} {r}")
         ids[name] = r.get("id")
     left = set(ids)
@@ -158,6 +158,13 @@ try:
         check(got == name, f"{name}.mc.onlte.com 連到 {got}")
     if not PACKS:
         whitelist()
+    for name in ids:  # 公開狀態頁：真的問得到人數上限
+        for _ in range(35):
+            c, r = api("", "/api/status/" + name)
+            if c == 200 and r["state"] == "running" and r["max"] == 20:
+                break
+            time.sleep(3)
+        check(c == 200 and r["state"] == "running" and (r["online"], r["max"]) == (0, 20) and r["hours"][-1]["up"], f"狀態頁 {name} {r.get('state')} {r.get('online')}/{r.get('max')}")
     idle = [socket.create_connection(("127.0.0.1", 25570)) for _ in range(12)]  # 有人掃 port
     t = time.time()
     check(ping(name + ".mc.onlte.com") == name and time.time() - t < 2, f"旁邊有 12 個閒置連線，照樣馬上連到（{time.time() - t:.1f} 秒）")

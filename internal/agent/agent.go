@@ -45,10 +45,11 @@ type Disks interface {
 }
 
 type Config struct {
-	Root   string       // 放 servers.json
-	Routes string       // mc-router 的分流檔
-	PoolMB int          // 所有開著的伺服器加起來最多用多少記憶體
-	Reload func() error // 通知 mc-router 重讀
+	Root   string                                                              // 放 servers.json
+	Routes string                                                              // mc-router 的分流檔
+	PoolMB int                                                                 // 所有開著的伺服器加起來最多用多少記憶體
+	Reload func() error                                                        // 通知 mc-router 重讀
+	Ping   func(ctx context.Context, addr string) (online, max int, err error) // 問幾個人在玩；沒設就不問
 }
 
 type record struct {
@@ -64,8 +65,10 @@ type record struct {
 }
 
 type usage struct {
-	mem int
-	cpu float64
+	mem         int
+	cpu         float64
+	online, max int
+	asked       time.Time // 上次問幾個人在玩
 }
 
 type Agent struct {
@@ -471,6 +474,7 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		st = spec.Status{ID: id, LastLines: []string{}}
 		if i.Running {
 			st.StartedAt, st.MemUsedMB, st.CPUPercent = i.StartedAt, use.mem, use.cpu
+			st.Online, st.MaxPlayers = use.online, use.max
 		}
 		retry = false
 		switch {
@@ -594,7 +598,27 @@ func (a *Agent) SetAccess(ctx context.Context, id string, ac spec.Access) (live 
 	if err != nil || !i.Running {
 		return false, err
 	}
-	for _, line := range accessLines(old, ac) {
+	inside := slices.Clone(old.Players) // 目前可能在遊戲名單裡的人
+	lines := accessLines(old, ac)
+	if !ac.Open {
+		out, err := a.d.Command(ctx, id, "whitelist list")
+		if err != nil {
+			log.Printf("%s 還不能下指令，重開後才會生效：%v", id, err)
+			return false, nil
+		}
+		for _, p := range listed(out) {
+			if !slices.Contains(inside, p) {
+				inside = append(inside, p)
+			}
+		}
+		for _, p := range inside {
+			if !slices.Contains(ac.Players, p) {
+				lines = append(lines, "whitelist remove "+p, "deop "+p, "kick "+p)
+			}
+		}
+		lines = append(lines, "whitelist on")
+	}
+	for _, line := range lines {
 		if _, err := a.d.Command(ctx, id, line); err != nil {
 			log.Printf("%s 還不能下指令，重開後才會生效：%v", id, err)
 			return false, nil
@@ -637,12 +661,18 @@ func accessLines(old, now spec.Access) (l []string) {
 			l = append(l, "whitelist add "+p)
 		}
 	}
-	for _, p := range old.Players {
-		if !slices.Contains(now.Players, p) {
-			l = append(l, "whitelist remove "+p, "deop "+p, "kick "+p)
+	return l
+}
+
+// listed 從「whitelist list」的回應取出名字；每個版本的寫法不同，模組也可能亂回。
+func listed(out string) (names []string) {
+	_, out, _ = strings.Cut(out, ":")
+	for _, p := range strings.Split(strings.ReplaceAll(out, " and ", ","), ",") {
+		if p = strings.TrimSpace(p); spec.ValidPlayer(p) && len(names) < 200 {
+			names = append(names, p)
 		}
 	}
-	return append(l, "whitelist on")
+	return
 }
 
 // Sample 量一次每台的用量，順便記住哪些已經裝好了、把剛失敗的再試一次。
@@ -670,11 +700,43 @@ func (a *Agent) Sample(ctx context.Context) {
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			if a.recs[id] != nil {
-				a.use[id] = usage{mem, cpu}
+				u := a.use[id]
+				u.mem, u.cpu = mem, cpu
+				a.use[id] = u
 			}
 		})
+		wg.Go(func() { a.ask(ctx, id, st.State == "running") })
 	}
 	wg.Wait()
+}
+
+// ask 每 30 秒問一次幾個人在玩。
+func (a *Agent) ask(ctx context.Context, id string, running bool) {
+	a.mu.Lock()
+	r, u := a.recs[id], a.use[id]
+	due := r != nil && running && a.cfg.Ping != nil && time.Since(u.asked) > 28*time.Second
+	if r != nil && (due || !running) {
+		u.asked = time.Now()
+		if !running {
+			u.asked, u.online, u.max = time.Time{}, 0, 0
+		}
+		a.use[id] = u
+	}
+	a.mu.Unlock()
+	if !due {
+		return
+	}
+	online, most, err := a.cfg.Ping(ctx, r.IP+":25565")
+	if err != nil {
+		online, most = 0, 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.recs[id] == r {
+		u := a.use[id]
+		u.online, u.max = online, most
+		a.use[id] = u
+	}
 }
 
 // Run 在背景量用量、清垃圾桶，直到 ctx 結束。

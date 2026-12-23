@@ -45,6 +45,7 @@ type Server struct {
 	DiskGB  int      `json:"disk_gb"`
 	CPU     float64  `json:"cpu"`
 	Players []string `json:"players"` // 進白名單；第一個同時是 OP
+	Public  bool     `json:"public"`  // 有不用登入的狀態頁；只有網頁在用
 	Open    bool     `json:"open"`    // 不用白名單，知道網址的人都能進
 }
 
@@ -56,6 +57,8 @@ type Status struct {
 	MemUsedMB  int      `json:"mem_used_mb"`
 	CPUPercent float64  `json:"cpu_percent"`
 	StartedAt  int64    `json:"started_at"`
+	Online     int      `json:"online"`
+	MaxPlayers int      `json:"max_players"` // 0 是還沒問到
 }
 
 // Access 是誰可以進來。
@@ -82,6 +85,8 @@ var (
 )
 
 func ValidID(id string) bool { return idRe.MatchString(id) }
+
+func ValidPlayer(name string) bool { return playerRe.MatchString(name) }
 
 // JavaTag 依遊戲版本挑映像檔的 Java 版本（對照 Mojang 官方版本清單的 javaVersion；
 // 1.17 官方是 16，映像檔的 16 已停止維護，用 17）。

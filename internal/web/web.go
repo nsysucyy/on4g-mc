@@ -50,8 +50,10 @@ type Web struct {
 	sso SSO
 	mux *http.ServeMux
 
-	mu   sync.Mutex
-	undo map[string]bool // 建立失敗、還沒確定主機上清掉的伺服器
+	mu     sync.Mutex
+	undo   map[string]bool        // 建立失敗、還沒確定主機上清掉的伺服器
+	last   map[string]spec.Status // 上次量到的狀態，給公開頁用
+	lastAt time.Time
 }
 
 // DefaultQuota 是核准時預填的額度。
@@ -91,6 +93,8 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 	s.mux.HandleFunc("POST /api/servers/{id}/delete", s.server(true, s.remove))
 	s.mux.HandleFunc("POST /api/servers/{id}/command", s.server(true, s.command))
 	s.mux.HandleFunc("POST /api/servers/{id}/access", s.server(true, s.access))
+	s.mux.HandleFunc("GET /api/status/{name}", s.status)
+	s.mux.HandleFunc("POST /api/servers/{id}/public", s.server(true, s.setPublic))
 	s.mux.HandleFunc("GET /api/servers/{id}/console", s.server(true, s.console))
 	s.mux.HandleFunc("GET /api/admin/overview", s.admin(s.overview))
 	s.mux.HandleFunc("POST /api/admin/auto", s.admin(s.setAuto))

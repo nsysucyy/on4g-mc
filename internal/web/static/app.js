@@ -228,6 +228,7 @@ async function newPage() {
   const mem = slider('mem', 2048, maxMem, 512, Math.min(maxMem, 4096)), cpu = slider('cpu', .5, l.cpu, .5, me.admin ? 2 : Math.max(.5, Math.floor(l.cpu / l.servers * 2) / 2)), disk = slider('disk', 5, l.disk, 1, Math.min(l.disk, me.admin ? 15 : Math.max(5, Math.floor(l.disk / l.servers)), 15));
   const out = { mem: h('output', { for: 'mem' }), cpu: h('output', { for: 'cpu' }), disk: h('output', { for: 'disk' }) };
   const addr = h('p', { class: 'hint' }), eula = h('input', { type: 'checkbox', id: 'eula' });
+  const open = h('input', { type: 'checkbox', id: 'public', checked: true });
   const art = h('div', { class: 'world full' });
   const form = h('form', { noValidate: true });
   const vanilla = () => form.elements.mode?.value === 'vanilla';
@@ -259,6 +260,7 @@ async function newPage() {
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'cpu' }, 'CPU'), out.cpu), cpu),
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'disk' }, '硬碟'), out.disk), disk),
     full,
+    h('div', { class: 'agree' }, open, h('label', { for: 'public' }, '公開狀態頁，朋友不用登入就能看有沒有開、幾個人在玩')),
     h('div', { class: 'agree' }, eula, h('label', { for: 'eula' }, '我同意 ', h('a', { href: 'https://www.minecraft.net/eula', target: '_blank', rel: 'noopener' }, 'Minecraft EULA'))),
     err, h('div', {}, send)]);
   form.addEventListener('submit', async e => {
@@ -269,7 +271,7 @@ async function newPage() {
     try {
       const r = await api('/servers', { name: name.value.trim(), version: version.value.trim(),
         kind: vanilla() ? 'vanilla' : url.includes('curseforge.com') ? 'curseforge' : 'modrinth', pack: vanilla() ? '' : url,
-        ...access(), mem_mb: +mem.value, cpu: +cpu.value, disk_gb: +disk.value, eula: eula.checked });
+        ...access(), mem_mb: +mem.value, cpu: +cpu.value, disk_gb: +disk.value, public: open.checked, eula: eula.checked });
       if (r.notice) toast(r.notice);
       location.hash = '#/s/' + r.id;
     } catch (x) { err.textContent = x.message; err.hidden = false; send.disabled = false; }
@@ -352,6 +354,14 @@ function serverPage(id) {
       setBox.append(h('dl', { class: 'facts' }, row('類型', KIND[v.kind]), v.pack && row('模組包', v.pack), row('遊戲版本', v.version),
         row('記憶體', gb(v.mem_mb)), row('CPU', v.cpu + ' 核'), row('硬碟', v.disk_gb + ' GB'), v.owner !== me.username && row('擁有者', v.owner)),
         h('p', { class: 'note' }, '版本和資源建好以後不能改。要換的話，先刪掉再開一台。'));
+      const link = h('a', { href: '#/status/' + v.name, hidden: !v.public }, '看狀態頁');
+      const pub = h('input', { type: 'checkbox', id: 'public', checked: v.public, onchange: async () => {
+        pub.disabled = true;
+        try { await api(`/servers/${id}/public`, { public: pub.checked }); link.hidden = !pub.checked; toast(pub.checked ? '狀態頁公開了' : '狀態頁關掉了'); }
+        catch (x) { pub.checked = !pub.checked; toast(x.message); }
+        pub.disabled = false;
+      } });
+      setBox.append(h('div', { class: 'access' }, h('div', { class: 'agree' }, pub, h('label', { for: 'public' }, '公開狀態頁，不用登入就能看')), link));
       const [box, value] = accessFields(v), err = h('p', { class: 'alert', role: 'alert', hidden: true });
       setBox.prepend(h('form', { class: 'access', noValidate: true, onsubmit: e => {
         e.preventDefault();
@@ -371,6 +381,63 @@ function serverPage(id) {
   every(5, load);
 }
 
+// bars 是單色長條圖。點或用方向鍵選一條，上面那行字會說明；下面可以展開看數字。
+function bars(title, rows, most, top, say, ends) {
+  const read = h('p', { class: 'read', 'aria-live': 'polite' });
+  const cols = rows.map((r, i) => h('button', { type: 'button', class: 'col' + (r.known ? '' : ' none') + (r.off ? ' off' : ''), 'aria-label': say(r), tabindex: i === rows.length - 1 ? '0' : '-1',
+    onpointerenter: () => pick(i), onfocus: () => pick(i), onclick: () => pick(i), onkeydown: e => {
+      const to = i + ({ ArrowLeft: -1, ArrowRight: 1 }[e.key] || 0);
+      if (to !== i && cols[to]) { e.preventDefault(); cols[to].focus(); }
+    } }, h('i')));
+  cols.forEach((c, i) => c.firstChild.style.height = rows[i].value ? Math.max(4, rows[i].value / most * 100) + '%' : '0');
+  const pick = i => { read.textContent = say(rows[i]); cols.forEach((c, k) => { c.classList.toggle('on', k === i); c.tabIndex = k === i ? 0 : -1; }); };
+  pick(rows.length - 1);
+  return h('section', { class: 'chart' }, h('h2', {}, title), read, h('div', { class: 'top' }, top), h('div', { class: 'cols', role: 'group', 'aria-label': title }, cols), h('div', { class: 'ends' }, ends.map(t => h('span', {}, t))),
+    h('details', {}, h('summary', {}, '看數字'), h('div', { class: 'lines' }, rows.toReversed().map(r => h('div', {}, say(r))))));
+}
+
+const ago = t => { const m = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60)); return m >= 2880 ? Math.floor(m / 1440) + ' 天' : m >= 60 ? Math.floor(m / 60) + ' 小時' : m ? m + ' 分鐘' : '剛開'; };
+
+// statusPage 是每台伺服器的公開頁，不用登入。
+function statusPage(name) {
+  const head = h('div', { class: 'stack' }), charts = h('div', { class: 'stack' }), box = h('div', { class: 'stack' }, head, charts), title = document.title;
+  let last = '', drawn = '';
+  leave.push(() => document.title = title);
+  const load = async () => {
+    const mine = token;
+    let v;
+    try { v = await api('/status/' + encodeURIComponent(name)); } catch (e) {
+      if (mine === token && (e.status === 404 || !last)) { last = drawn = ''; charts.replaceChildren(); head.replaceChildren(h('h1', {}, e.status === 404 ? '找不到狀態頁' : '暫時看不到'), h('p', {}, e.message)); }
+      return;
+    }
+    if (mine !== token) return;
+    document.title = v.name + '｜onlte 開服';
+    const on = v.state === 'running', hour = t => new Date((t + 28800) * 1000).getUTCHours() + ' 點', day = t => new Date(t * 1000).toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric', timeZone: 'Asia/Taipei' });
+    const hours = v.hours.map(x => ({ ...x, value: x.up ? x.online : 0, off: x.known && !x.up })), days = v.days.map(x => ({ ...x, value: x.minutes, off: x.known && !x.minutes }));
+    const most = Math.max(4, ...hours.map(x => x.value));
+    const span = m => m >= 60 ? +(m / 60).toFixed(1) + ' 小時' : m + ' 分鐘';
+    const row = (k, t) => [h('dt', {}, k), h('dd', {}, t)];
+    const { hours: _, days: __, ...rest } = v, now = JSON.stringify(rest), past = JSON.stringify([v.hours, v.days]);
+    if (now !== last) head.replaceChildren(
+      h('div', { class: 'world full on-stone' }, land(v.name, v.state, v.started_at), h('div', { class: 'under' },
+        h('div', { class: 'title' }, h('h1', {}, v.name), stateTag(v.state)), address(v),
+        h('p', { class: 'now' }, on && v.max ? [h('b', {}, v.online ? `${v.online} 個人在玩` : '現在沒有人在玩'), h('span', { class: 'note' }, `上限 ${v.max} 人`)]
+          : on ? h('span', { class: 'note' }, '正在問有幾個人在玩') : h('span', { class: 'note' }, { stopped: '主人還沒開機。', unknown: '暫時不知道有沒有開，等一下會自動更新。', error: '伺服器出了問題，主人看得到原因。' }[v.state] || '正在準備，等一下就能進去。')))),
+      h('dl', { class: 'facts' }, on && row('開了多久', ago(v.started_at)), row('遊戲版本', v.version), row('類型', KIND[v.kind]),
+        v.pack && row('模組包', /^https:/.test(v.pack) ? h('a', { href: v.pack, target: '_blank', rel: 'noopener' }, v.pack.split('/')[v.pack.includes('curseforge') ? 5 : 4]) : v.pack),
+        row('誰可以進來', v.open ? '知道網址的人都可以' : '名單上的人，想加入要找主人')));
+    last = now;
+    if (past === drawn || charts.querySelector('details[open]') || charts.contains(document.activeElement)) return; // 有人正在看圖就先不換
+    drawn = past;
+    charts.replaceChildren(
+      bars('最近 24 小時幾個人在玩', hours, most, `${most} 人`, x => `${hour(x.at)}：` + (!x.known ? '沒有紀錄' : !x.up ? '沒有開' : x.online ? `最多 ${x.online} 個人在玩` : '開著，沒有人'), [hour(hours[0].at), '現在']),
+      bars('最近 30 天每天開多久', days, 1440, '24 小時', x => `${day(x.at)}：` + (!x.known ? '沒有紀錄' : x.minutes ? `開了 ${span(x.minutes)}` + (x.online ? `，最多 ${x.online} 個人` : '') : '沒有開'), [day(days[0].at), '今天']));
+  };
+  page.replaceChildren(box);
+  load();
+  every(20, load);
+}
+
 function remove(v) {
   const input = h('input', { 'aria-label': '伺服器的名字', autocapitalize: 'none', autocomplete: 'off', spellcheck: false, oninput: () => yes.disabled = input.value.trim() !== v.name });
   const yes = h('button', { type: 'button', class: 'danger', disabled: true, onclick: async () => {
@@ -387,7 +454,7 @@ function remove(v) {
 }
 
 // ---- 管理
-const DID = { auto: '自動核准', setauto: '改自動核准', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
+const DID = { public: '改狀態頁', auto: '自動核准', setauto: '改自動核准', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };
@@ -448,17 +515,21 @@ async function go() {
   leave.forEach(f => f());
   leave = [];
   document.querySelector('dialog')?.close();
+  const at = location.hash.slice(1) || '/';
+  const pub = at.match(/^\/status\/([a-z0-9-]{1,40})$/); // 公開頁：查不到身分也要能看
   try { const m = await api('/me'); if (mine !== token) return; me = m; } catch (e) {
-    if (mine === token) page.replaceChildren(h('p', { class: 'alert' }, e.message));
+    if (mine !== token) return;
+    if (pub) { top.replaceChildren(h('a', { class: 'home', href: '#/' }, 'onlte 開服')); return statusPage(pub[1]); }
+    page.replaceChildren(h('p', { class: 'alert' }, e.message));
     return;
   }
-  const at = location.hash.slice(1) || '/';
   const link = (href, text) => h('a', { href: '#' + href, 'aria-current': at === href ? 'page' : null }, text);
   top.replaceChildren(h('a', { class: 'home', href: '#/' }, 'onlte 開服'), h('nav', { 'aria-label': '主要' },
     me.username ? [me.admin && [link('/', '我的伺服器'), link('/admin', '管理')]] : h('a', { href: me.login_url }, '登入')));
   const s = at.match(/^\/s\/([0-9a-f]{12})$/);
   scrollTo(0, 0);
-  if (!me.username) welcome();
+  if (pub) statusPage(pub[1]);
+  else if (!me.username) welcome();
   else if (at === '/admin' && me.admin) await adminPage();
   else if (s) serverPage(s[1]);
   else if (!['approved', 'suspended'].includes(me.status)) applyPage();
