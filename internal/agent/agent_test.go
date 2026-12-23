@@ -42,6 +42,7 @@ type fakeDock struct {
 	calls      int
 	log        string
 	starts     int
+	kills      int
 	hang       bool                  // Inspect 不回應
 	onCreate   func(id string) error // 建容器的當下
 }
@@ -82,6 +83,14 @@ func (f *fakeDock) Stop(_ context.Context, id string) error {
 	i := f.c[id]
 	i.Running, i.Health, i.ExitCode = false, "", 137 // 逾時被砍掉也算正常關機
 	f.c[id] = i
+	return nil
+}
+func (f *fakeDock) Kill(_ context.Context, id string) error {
+	defer f.lock()()
+	i := f.c[id]
+	i.Running, i.Health, i.ExitCode, i.FinishedAt = false, "", 137, time.Now().Unix()
+	f.c[id] = i
+	f.kills++
 	return nil
 }
 func (f *fakeDock) Remove(_ context.Context, id string) error {
@@ -164,6 +173,7 @@ type world struct {
 	k      *fakeDisk
 	cfg    Config
 	reload int
+	exits  int
 }
 
 func setup(t *testing.T) *world {

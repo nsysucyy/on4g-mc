@@ -180,6 +180,10 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 		} else if !b.packed.IsZero() {
 			st.Bundle = &spec.Bundle{State: "ready", Size: 1_240_000_000, At: b.packed.Unix(), Until: b.packed.Add(24 * time.Hour).Unix()}
 		}
+		st.Dropped, st.Added = []string{}, []string{}
+		if strings.HasPrefix(b.sv.Name, "fix") && b.state != "stopped" {
+			st.Dropped, st.Added = []string{"CIT Resewn", "FirstPersonModel Mod"}, []string{"athena"}
+		}
 		out[id] = st
 	}
 	return out, nil

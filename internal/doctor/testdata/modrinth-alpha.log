@@ -1,0 +1,8 @@
+[init] Changing ownership of /data to 1000 ...
+[init] Running as uid=1000 gid=1000 with /data as 'drwxr-xr-x 2 1000 1000 4096 Dec 23 15:30 /data'
+[init] Image info: buildtime=2026-12-22T16:31:00.504Z,version=2026.12.1-java21,revision=ffe97c2f2ec2c5567254dd5dc94fbab4d60720c9
+[init] [ERROR] Failed to installModrinth modpack
+
+@@STDERR
+[1;31m[mc-image-helper] 15:30:06.597 ERROR : Invalid parameter provided for 'install-modrinth-modpack' command: No candidate versions of 'Create+' [6.0.0-alpha-f=alpha, 6.0.0-alpha-e=alpha, 6.0.0-alpha-d=alpha, 6.0.0-alpha-c=alpha, 6.0.0-alpha-b=alpha, 6.0.0-alpha-a=alpha] matched versionType=VersionTypePref(versionType=release, prefersBest=false)
+[0;39m

@@ -80,6 +80,8 @@ type view struct {
 	ClockRuns  bool         `json:"clock_runs"`
 	Bundle     *spec.Bundle `json:"bundle"`
 	Backups    spec.Backups `json:"backups"`
+	Dropped    []string     `json:"dropped"`
+	Added      []string     `json:"added"`
 }
 
 // views 把名單和主機上的實際狀態合起來。連不到主機時名單照樣給，狀態是 unknown。
@@ -101,6 +103,7 @@ func (s *Web) views(ctx context.Context, list []spec.Server) (out []view, notice
 		if x, ok := st[sv.ID]; ok {
 			v.State, v.Reason, v.LastLines = shown(x), x.Reason, x.LastLines
 			v.MemUsedMB, v.CPUPercent, v.StartedAt, v.Bundle, v.Backups = x.MemUsedMB, x.CPUPercent, x.StartedAt, x.Bundle, x.Backups
+			v.Dropped, v.Added = x.Dropped, x.Added
 			v.SleepAt, v.ReadyAt, v.Clock, v.ClockAt, v.ClockRuns = x.SleepAt, x.ReadyAt, x.Clock, x.ClockAt, x.ClockRuns
 		} else if err == nil {
 			v.State, v.Reason = "error", "主機上找不到這台，請通知管理員"

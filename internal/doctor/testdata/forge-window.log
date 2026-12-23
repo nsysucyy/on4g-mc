@@ -1,0 +1,50 @@
+[init] Changing ownership of /data to 1000 ...
+[init] Running as uid=1000 gid=1000 with /data as 'drwxr-xr-x 2 1000 1000 4096 Dec 23 15:29 /data'
+[init] Image info: buildtime=2026-12-22T16:31:03.006Z,version=2026.12.1-java17,revision=ffe97c2f2ec2c5567254dd5dc94fbab4d60720c9
+[init] Disabling whitelist functionality
+[39m[mc-image-helper] 15:29:43.462 INFO  : Created/updated 5 properties in /data/server.properties
+[0;39m[init] Setting initial memory to 4500M and max to 4500M
+[init] Using Forge supplied run.sh script...
+2026-12-23 15:29:47,836 main WARN Advanced terminal features are not available in this environment
+[15:29:48] [main/INFO] [cp.mo.mo.Launcher/MODLAUNCHER]: ModLauncher running: args [--launchTarget, forgeserver, --fml.forgeVersion, 47.4.20, --fml.mcVersion, 1.20.1, --fml.forgeGroup, net.minecraftforge, --fml.mcpVersion, 20230612.114412]
+[15:29:48] [main/INFO] [cp.mo.mo.Launcher/MODLAUNCHER]: ModLauncher 10.0.9+10.0.9+main.dcd20f30 starting: java version 17.0.21.1 by Eclipse Adoptium; OS Linux arch amd64 version 6.18.44-fc-v5705
+[15:29:50] [main/INFO] [ne.mi.fm.lo.ImmediateWindowHandler/]: ImmediateWindowProvider not loading because launch target is forgeserver
+[15:29:51] [main/ERROR] [Missing Mods Checker/]: Error thrown while opening! Exiting
+java.awt.HeadlessException: 
+No X11 DISPLAY variable was set,
+or no headful library support was found,
+but this program performed an operation which requires it.
+	at java.awt.GraphicsEnvironment.checkHeadless(Unknown Source) ~[?:?] {}
+	at java.awt.Window.<init>(Unknown Source) ~[?:?] {}
+	at java.awt.Frame.<init>(Unknown Source) ~[?:?] {}
+	at javax.swing.JFrame.<init>(Unknown Source) ~[?:?] {}
+	at toni.missingmodschecker.MissingModsWindow.<init>(MissingModsWindow.java:55) ~[?:?] {}
+	at toni.missingmodschecker.MissingModsWindow.open(MissingModsWindow.java:38) ~[?:?] {}
+	at toni.missingmodschecker.MissingModsChecker.launch(MissingModsChecker.java:62) ~[?:?] {}
+	at toni.missingmodschecker.NeoBootstrap.<init>(NeoBootstrap.java:19) ~[?:?] {}
+	at jdk.internal.reflect.NativeConstructorAccessorImpl.newInstance0(Native Method) ~[?:?] {}
+	at jdk.internal.reflect.NativeConstructorAccessorImpl.newInstance(Unknown Source) ~[?:?] {}
+	at jdk.internal.reflect.DelegatingConstructorAccessorImpl.newInstance(Unknown Source) ~[?:?] {}
+	at java.lang.reflect.Constructor.newInstanceWithCaller(Unknown Source) ~[?:?] {}
+	at java.lang.reflect.Constructor.newInstance(Unknown Source) ~[?:?] {}
+	at java.util.ServiceLoader$ProviderImpl.newInstance(Unknown Source) ~[?:?] {}
+	at java.util.ServiceLoader$ProviderImpl.get(Unknown Source) ~[?:?] {}
+	at cpw.mods.modlauncher.util.ServiceLoaderUtils.lambda$streamWithErrorHandling$0(ServiceLoaderUtils.java:39) ~[modlauncher-10.0.9.jar%2355!/:?] {}
+	at java.util.stream.ReferencePipeline$3$1.accept(Unknown Source) ~[?:?] {}
+	at java.util.ServiceLoader$ProviderSpliterator.tryAdvance(Unknown Source) ~[?:?] {}
+	at java.util.Spliterator.forEachRemaining(Unknown Source) ~[?:?] {}
+	at java.util.stream.AbstractPipeline.copyInto(Unknown Source) ~[?:?] {}
+	at java.util.stream.AbstractPipeline.wrapAndCopyInto(Unknown Source) ~[?:?] {}
+	at java.util.stream.ReduceOps$ReduceOp.evaluateSequential(Unknown Source) ~[?:?] {}
+	at java.util.stream.AbstractPipeline.evaluate(Unknown Source) ~[?:?] {}
+	at java.util.stream.ReferencePipeline.collect(Unknown Source) ~[?:?] {}
+	at cpw.mods.modlauncher.TransformationServicesHandler.discoverServices(TransformationServicesHandler.java:133) ~[modlauncher-10.0.9.jar%2355!/:?] {}
+	at cpw.mods.modlauncher.Launcher.run(Launcher.java:87) ~[modlauncher-10.0.9.jar%2355!/:?] {}
+	at cpw.mods.modlauncher.Launcher.main(Launcher.java:78) ~[modlauncher-10.0.9.jar%2355!/:?] {}
+	at cpw.mods.modlauncher.BootstrapLaunchConsumer.accept(BootstrapLaunchConsumer.java:26) ~[modlauncher-10.0.9.jar%2355!/:?] {}
+	at cpw.mods.modlauncher.BootstrapLaunchConsumer.accept(BootstrapLaunchConsumer.java:23) ~[modlauncher-10.0.9.jar%2355!/:?] {}
+	at cpw.mods.bootstraplauncher.BootstrapLauncher.main(BootstrapLauncher.java:141) ~[bootstraplauncher-1.1.2.jar:?] {}
+2026-12-23T15:30:01.034Z	WARN	mc-server-runner	Minecraft server failed. Inspect logs above for errors that indicate cause. DO NOT report this line as an error.	{"exitCode": 1}
+2026-12-23T15:30:01.036Z	INFO	mc-server-runner	Done
+
+@@STDERR

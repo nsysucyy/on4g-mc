@@ -22,6 +22,7 @@ import (
 	"on4g-mc/internal/agentclient"
 	"on4g-mc/internal/bundle"
 	"on4g-mc/internal/dock"
+	"on4g-mc/internal/doctor"
 	"on4g-mc/internal/routes"
 	"on4g-mc/internal/spec"
 )
@@ -31,6 +32,7 @@ type Docker interface {
 	Create(ctx context.Context, sv spec.Server, ip, dataDir string) error
 	Start(ctx context.Context, id string) error
 	Stop(ctx context.Context, id string) error
+	Kill(ctx context.Context, id string) error
 	Remove(ctx context.Context, id string) error
 	Inspect(ctx context.Context, id string) (dock.Info, error)
 	Logs(ctx context.Context, id string, tail int, follow bool) (io.ReadCloser, error)
@@ -77,6 +79,11 @@ type record struct {
 	BackupError string `json:"backup_error"` // 上次備份或還原失敗的原因
 	Restoring   int64  `json:"restoring"`    // 正在換成這個時間的備份；世界只有一半，不能開
 
+	Dropped []doctor.Mod `json:"dropped,omitempty"` // 自動拿掉的模組
+	Heals   int          `json:"heals"`             // 這次自動處理了幾輪
+	Why     string       `json:"why,omitempty"`     // 看紀錄得到的失敗原因；再開一次就清掉
+	Lines   []string     `json:"lines,omitempty"`
+
 	rev int // 每次開關機加一，查狀態時用來發現「查到一半變了」
 }
 
@@ -95,6 +102,10 @@ type usage struct {
 	clockEmpty  bool      // 上次對時的時候有沒有人在玩
 	ms          int
 	checked     int64
+	up          int64  // 這次開機（開始時間）有開好過
+	looked      int64  // 這次開機（開始時間）的失敗原因看過了
+	dead        string // 說自己當掉時的紀錄，和從什麼時候起沒再變
+	deadAt      time.Time
 }
 
 type Agent struct {
@@ -355,7 +366,7 @@ func (a *Agent) Start(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	r.Tries = 0
+	r.Tries, r.Heals = 0, 0
 	return a.start(context.WithoutCancel(ctx), r)
 }
 
@@ -390,7 +401,8 @@ func (a *Agent) start(ctx context.Context, r *record) error {
 			return err
 		}
 	}
-	r.Stale = false
+	sweep(dir, r.Server.Removed)
+	r.Stale, r.Why, r.Lines = false, "", nil
 	if err := a.d.Start(ctx, id); err != nil {
 		return err
 	}
@@ -460,7 +472,7 @@ func (a *Agent) halt(id string, again, slept bool) error {
 			}
 		}
 		if err == nil && again {
-			r.Tries = 0
+			r.Tries, r.Heals = 0, 0
 			err = a.start(ctx, r)
 		}
 		if err != nil {
@@ -526,7 +538,10 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		if err != nil {
 			return st, false, false, err
 		}
-		st = spec.Status{ID: id, Bundle: b, Backups: bs, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
+		st = spec.Status{ID: id, Bundle: b, Backups: bs, Dropped: []string{}, Added: append([]string{}, r.Server.Need...), LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
+		for _, m := range r.Dropped {
+			st.Dropped = append(st.Dropped, m.Name)
+		}
 		if i.Running {
 			st.StartedAt, st.MemUsedMB, st.CPUPercent = i.StartedAt, use.MemMB, use.CPU
 			st.NetRx, st.NetTx = use.Rx, use.Tx
@@ -541,6 +556,8 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 			st.State, st.Reason = "error", dropped
 		case !i.Running && (r.Halted || a.rebooted(i)):
 			st.State = "stopped"
+		case !i.Running && r.Why != "":
+			st.State, st.Reason, st.LastLines = "error", r.Why, r.Lines
 		case a.again(&r, i):
 			retry, st.State = true, "installing"
 			if r.Installed {
@@ -561,6 +578,10 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		}
 		if st.State == "starting" && st.StartedAt > 0 {
 			st.ReadyAt = st.StartedAt + int64(p.bootTime())
+		}
+		if u := a.use[id]; same && st.State == "running" && u.up != st.StartedAt {
+			u.up = st.StartedAt
+			a.use[id] = u
 		}
 		if same && st.State == "running" && !p.Installed {
 			p.Installed = true
@@ -756,6 +777,15 @@ func (a *Agent) Sample(ctx context.Context) {
 	if err != nil {
 		log.Printf("查狀態失敗：%v", err)
 		return
+	}
+	for id, st := range l { // 還在跑卻早就當掉的，和自己結束的（有些當掉也說是正常結束）
+		booting := st.StartedAt > 0 && (st.State == "installing" || st.State == "starting")
+		if booting && !a.hung(ctx, id) || !booting && (st.StartedAt > 0 || st.State != "stopped" && !slices.Contains(again, id)) {
+			continue
+		}
+		if a.heal(ctx, id) {
+			again = slices.DeleteFunc(again, func(x string) bool { return x == id })
+		}
 	}
 	for _, id := range again {
 		if err := a.retry(context.WithoutCancel(ctx), id); err != nil {

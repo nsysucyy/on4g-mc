@@ -210,6 +210,15 @@ func (c *Client) Stop(ctx context.Context, id string) error {
 	return c.within(ctx, c.slow, "POST", "/containers/"+name(id)+"/stop?t=90", nil, nil)
 }
 
+// Kill 馬上關掉，不等存檔；只用在已經當掉的。
+func (c *Client) Kill(ctx context.Context, id string) error {
+	err := c.within(ctx, c.quick, "POST", "/containers/"+name(id)+"/kill", nil, nil)
+	if is(err, 409) { // 剛好自己結束了
+		return nil
+	}
+	return err
+}
+
 func (c *Client) Remove(ctx context.Context, id string) error {
 	err := c.within(ctx, c.slow, "DELETE", "/containers/"+name(id)+"?force=true&v=true", nil, nil)
 	if is(err, 404) {

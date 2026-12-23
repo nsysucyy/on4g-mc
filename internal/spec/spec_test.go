@@ -147,4 +147,10 @@ func TestEnv(t *testing.T) {
 	has(s.Env(), "TYPE=MODRINTH", "MODRINTH_MODPACK=fabulously-optimized")
 	s.Kind, s.Pack = "curseforge", "https://www.curseforge.com/minecraft/modpacks/x"
 	has(s.Env(), "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL=https://www.curseforge.com/minecraft/modpacks/x")
+	// 自動處理過的：漏裝的要補、拿掉的不要補回來；作者只發測試版的也要裝得起來
+	s.Need, s.Removed = []string{"fabric_api", "athena"}, []string{"mods/a.jar", "mods/b.jar"}
+	has(s.Env(), "CF_FORCE_INCLUDE_MODS=fabric-api\nathena", "CF_IGNORE_MISSING_FILES=mods/a.jar\nmods/b.jar")
+	s.Kind = "modrinth"
+	has(s.Env(), "MODRINTH_MODPACK_VERSION_TYPE=alpha+", "MODRINTH_IGNORE_MISSING_FILES=mods/a.jar\nmods/b.jar",
+		`MODRINTH_FORCE_INCLUDE_FILES=/(?i)(^|\/)fabric[-_ .]?api/`+"\n"+`/(?i)(^|\/)athena/`)
 }

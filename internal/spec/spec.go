@@ -47,7 +47,8 @@ type Server struct {
 	Players []string `json:"players"`           // 進白名單；第一個同時是 OP
 	Public  bool     `json:"public"`            // 有不用登入的狀態頁；只有網頁在用
 	Open    bool     `json:"open"`              // 不用白名單，知道網址的人都能進
-	Removed []string `json:"removed,omitempty"` // 管理員從模組包刪掉的檔案；只有 mcagent 在用
+	Removed []string `json:"removed,omitempty"` // 從模組包拿掉的檔案，安裝程式不要補回來；只有 mcagent 在用
+	Need    []string `json:"need,omitempty"`    // 安裝程式漏裝、伺服器也需要的模組 id；只有 mcagent 在用
 }
 
 type Status struct {
@@ -73,6 +74,8 @@ type Status struct {
 	ClockRuns  bool     `json:"clock_runs"`
 	Bundle     *Bundle  `json:"bundle"` // 打包下載；沒打包過是 null
 	Backups    Backups  `json:"backups"`
+	Dropped    []string `json:"dropped"` // 自動拿掉的模組，在伺服器上開不起來
+	Added      []string `json:"added"`   // 自動補回來的
 }
 
 // File 是資料夾裡的一個東西。
@@ -229,6 +232,28 @@ func packURL(raw, host string, path *regexp.Regexp) bool {
 		u.RawQuery == "" && u.Fragment == "" && path.MatchString(u.EscapedPath())
 }
 
+var word = regexp.MustCompile(`[a-z0-9]+`)
+
+// needFiles 把模組 id 變成比對檔名的規則：fabric_api 可能叫 fabric-api-0.92.jar。
+func (s Server) needFiles() (out []string) {
+	for _, id := range s.Need {
+		if w := word.FindAllString(strings.ToLower(id), -1); len(w) > 0 {
+			out = append(out, "/(?i)(^|\\/)"+strings.Join(w, "[-_ .]?")+"/")
+		}
+	}
+	return
+}
+
+// needSlugs 猜 CurseForge 上的名字；猜錯了安裝程式只會提醒，不會失敗。
+func (s Server) needSlugs() (out []string) {
+	for _, id := range s.Need {
+		if w := word.FindAllString(strings.ToLower(id), -1); len(w) > 0 {
+			out = append(out, strings.Join(w, "-"))
+		}
+	}
+	return
+}
+
 // Env 是交給映像檔的環境變數。只由已驗證的欄位組成。
 func (s Server) Env() []string {
 	env := []string{
@@ -250,9 +275,12 @@ func (s Server) Env() []string {
 	}
 	switch s.Kind {
 	case Modrinth: // IGNORE_MISSING：不然刪掉的模組重開後又會被裝回來
-		return append(env, "TYPE=MODRINTH", "MODRINTH_MODPACK="+s.Pack, "MODRINTH_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"))
+		// alpha+：有正式版就用正式版，作者只發測試版的也裝得起來
+		return append(env, "TYPE=MODRINTH", "MODRINTH_MODPACK="+s.Pack, "MODRINTH_MODPACK_VERSION_TYPE=alpha+",
+			"MODRINTH_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"), "MODRINTH_FORCE_INCLUDE_FILES="+strings.Join(s.needFiles(), "\n"))
 	case CurseForge:
-		return append(env, "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL="+s.Pack, "CF_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"))
+		return append(env, "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL="+s.Pack, "CF_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"),
+			"CF_FORCE_INCLUDE_MODS="+strings.Join(s.needSlugs(), "\n"))
 	}
 	return append(env, "TYPE="+strings.ToUpper(string(s.Kind)))
 }

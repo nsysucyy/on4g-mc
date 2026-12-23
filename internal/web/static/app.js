@@ -114,7 +114,14 @@ function minutes(v) {
   return m < 1 ? '剛開始' : `已經 ${m} 分鐘`;
 }
 const why = v => v.state === 'error' && h('div', { class: 'why', }, h('p', {}, v.reason),
+  v.pack && h('p', {}, '可以換這個模組包的別的版本，或換一個模組包。一定要玩這個的話，寫信到 ', h('a', { href: 'mailto:contact@onlte.com' }, 'contact@onlte.com'), ' 請管理員看。'),
   v.last_lines?.length > 0 && h('pre', {}, v.last_lines.join('\n')));
+// fixed：很多模組包沒標清楚哪些模組不能裝在伺服器，開不起來時系統會自己處理
+const fixed = v => (v.dropped?.length > 0 || v.added?.length > 0) && h('details', { class: 'fixed' },
+  h('summary', {}, `自動處理了 ${v.dropped.length + v.added.length} 個模組，你不用做什麼`),
+  v.dropped.length > 0 && [h('p', {}, '這些在伺服器上開不起來（多半是畫面、音效用的），已經從伺服器拿掉：'), h('ul', {}, v.dropped.map(x => h('li', {}, x)))],
+  v.added.length > 0 && [h('p', {}, '這些伺服器也需要，已經補裝：'), h('ul', {}, v.added.map(x => h('li', {}, x)))],
+  h('p', {}, '你和朋友的電腦照常裝整個模組包，不用跟著改。'));
 
 // ---- 各頁
 function welcome() {
@@ -365,9 +372,9 @@ function serverPage(id) {
   const act = (name, text, cls) => h('button', { type: 'button', class: cls, onclick: e => busy(e.target, async () => { await api(`/servers/${id}/${name}`, {}); await load(); }) }, text);
   // 每一塊只在內容變了才換，不然每次更新都會搶走鍵盤焦點和選取的文字
   const slot = cls => { const e = h('div', { class: cls }); let key; return [e, (k, make) => { if (k !== key) { key = k; e.replaceChildren(...[make()].flat(9).filter(Boolean)); } }]; };
-  const [artBox, setArt] = slot(), [titleBox, setTitle] = slot(), [addrBox, setAddr] = slot(), [info, setInfo] = slot('info'), [acts, setActs] = slot(), [backBox, setBack] = slot('access'), [packBox, setPack] = slot('stack');
+  const [artBox, setArt] = slot(), [titleBox, setTitle] = slot(), [addrBox, setAddr] = slot(), [info, setInfo] = slot('info'), [fixBox, setFix] = slot(), [acts, setActs] = slot(), [backBox, setBack] = slot('access'), [packBox, setPack] = slot('stack');
   saveBox.append(backBox, packBox);
-  hero.append(artBox, h('div', { class: 'under' }, titleBox, addrBox, info, acts));
+  hero.append(artBox, h('div', { class: 'under' }, titleBox, addrBox, info, fixBox, acts));
   let built = false;
   const load = async () => {
     const mine = token;
@@ -393,6 +400,7 @@ function serverPage(id) {
       v.state === 'restoring' && h('p', { class: 'note' }, '正在把世界換回備份的樣子，做完就能再開。'),
       countdown(v),
       why(v), up(v) && usage(v)]);
+    setFix(JSON.stringify([v.dropped, v.added]), () => fixed(v));
     setActs(v.state + off, () => v.state !== 'suspended' && !['unknown', 'stopping', 'restoring'].includes(v.state) && h('div', { class: 'row' },
         v.state === 'asleep' ? [act('start', '開機'), act('stop', '關機', 'quiet')] : off ? act('start', '開機') : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));
     line.disabled = sendBtn.disabled = v.state !== 'running';

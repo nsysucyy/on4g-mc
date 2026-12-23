@@ -1,0 +1,32 @@
+[init] Changing ownership of /data to 1000 ...
+[init] Running as uid=1000 gid=1000 with /data as 'drwxr-xr-x 2 1000 1000 4096 Dec 23 15:32 /data'
+[init] Image info: buildtime=2026-12-22T16:31:00.504Z,version=2026.12.1-java21,revision=ffe97c2f2ec2c5567254dd5dc94fbab4d60720c9
+[15:33:16] [main/INFO]: Fabric is preparing JARs on first launch, this may take a few seconds...
+[15:33:17] [ForkJoinPool-1-worker-1/WARN]: Mod legendarymonuments uses the version Cobbleverse which isn't compatible with Loader's extended semantic version format (Could not parse version number component 'Cobbleverse'!), SemVer is recommended for reliably evaluating dependencies and prioritizing newer version
+[15:33:17] [ForkJoinPool-1-worker-1/WARN]: The mod "accessories_compat_layer" contains invalid entries in its mod json:
+- Unsupported root entry "#COMMENT_breaks" at line 53 column 20
+[15:33:17] [main/WARN]: Mod resolution failed
+[15:33:17] [main/INFO]: Immediate reason: [HARD_DEP_NO_CANDIDATE cobblefurnies 1.2 {depends athena @ [>=4.0.2]}, ROOT_FORCELOAD_SINGLE cobblefurnies 1.2]
+[15:33:17] [main/INFO]: Reason: [HARD_DEP cobblefurnies 1.2 {depends athena @ [>=4.0.2]}, HARD_DEP rechiseled 1.2.6 {depends fusion @ [>=1.2.12]}, HARD_DEP c2me-opts-natives-math 0.4.0-alpha.0.30+1.21.1 {depends java @ [>=25]}]
+[15:33:17] [main/INFO]: SERVER environment disabled: [fabric-model-loading-api-v1, fabric-renderer-api-v1, c2me-client-uncapvd, fabric-keybindings-v0, fabric-client-tags-api-v1, fabric-screen-api-v1, fabric-renderer-indigo, fabric-blockrenderlayer-v1, fabric-renderer-registries-v1, libjf-config-ui-tiny, fabric-rendering-v0, fabric-sound-api-v1, fabric-rendering-v1, fabric-key-binding-api-v1]
+[15:33:17] [main/INFO]: Fix: add [add:athena 4.0.2 ([[4.0.2,∞)]), add:fusion 1.2.12 ([[1.2.12,∞)])], remove [], replace []
+[15:33:17] [main/ERROR]: Incompatible mods found!
+net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!
+A potential solution has been determined, this may resolve your problem:
+	 - Install athena, version 4.0.2 or later.
+	 - Install fusion, version 1.2.12 or later.
+More details:
+	 - Mod 'CobbleFurnies' (cobblefurnies) 1.2 requires version 4.0.2 or later of athena, which is missing!
+	 - Mod 'Rechiseled' (rechiseled) 1.2.6 requires version 1.2.12 or later of fusion, which is missing!
+	 - Mod 'Concurrent Chunk Management Engine (Optimizations/Natives Math)' (c2me-opts-natives-math) 0.4.0-alpha.0.30+1.21.1 requires version 25 or later of 'OpenJDK 64-Bit Server VM' (java), but only the wrong version is present: 21!
+	at net.fabricmc.loader.impl.FormattedException.ofLocalized(FormattedException.java:51) ~[fabric-loader-0.19.5.jar:?]
+	at net.fabricmc.loader.impl.FabricLoaderImpl.load(FabricLoaderImpl.java:202) ~[fabric-loader-0.19.5.jar:?]
+	at net.fabricmc.loader.impl.launch.knot.Knot.init(Knot.java:142) ~[fabric-loader-0.19.5.jar:?]
+	at net.fabricmc.loader.impl.launch.knot.Knot.launch(Knot.java:66) [fabric-loader-0.19.5.jar:?]
+	at net.fabricmc.loader.impl.launch.knot.KnotServer.main(KnotServer.java:23) [fabric-loader-0.19.5.jar:?]
+	at net.fabricmc.loader.impl.launch.server.FabricServerLauncher.main(FabricServerLauncher.java:69) [fabric-loader-0.19.5.jar:?]
+	at net.fabricmc.installer.ServerLauncher.main(ServerLauncher.java:71) [fabric-server-mc.1.21.1-loader.0.19.5-launcher.2.0.1.jar:2.0.1]
+2026-12-23T15:33:17.950Z	WARN	mc-server-runner	Minecraft server failed. Inspect logs above for errors that indicate cause. DO NOT report this line as an error.	{"exitCode": 1}
+2026-12-23T15:33:17.951Z	INFO	mc-server-runner	Done
+
+@@STDERR

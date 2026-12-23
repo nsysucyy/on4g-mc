@@ -325,6 +325,22 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     check(await boss.getByRole('link', { name: '開一台' }).count() > 0 && await boss.locator('.world').count() >= 2, size + '｜管理員開了兩台還能再開');
     await look(boss, '13 管理員清單');
 
+    // 模組包自動處理過
+    await boss.goto(base + '/#/new');
+    await boss.locator('#pack').fill('https://modrinth.com/modpack/zombie-invade-100-days');
+    await boss.getByLabel('遊戲版本').fill('1.20.1');
+    await boss.getByLabel('名字').fill('fix-' + u);
+    await boss.getByLabel('一起玩的人').fill('Boss_1');
+    await boss.locator('#mem').fill('2048');
+    await boss.getByLabel(/EULA/).check();
+    await boss.getByRole('button', { name: '開伺服器' }).click();
+    const fixed = boss.getByText('自動處理了 3 個模組，你不用做什麼');
+    await fixed.click();
+    check(await boss.getByText('CIT Resewn').isVisible() && await boss.getByText('athena').isVisible(), size + '｜看得到自動拿掉和補回的模組');
+    await boss.waitForTimeout(6000);
+    check(await boss.getByText('CIT Resewn').isVisible(), size + '｜打開後不會自己收起來');
+    await look(boss, '30 自動處理');
+
     // 失敗的樣子
     await p.goto(base + '/#/new');
     await p.getByLabel('原版').check();

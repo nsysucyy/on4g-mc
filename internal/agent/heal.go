@@ -1,0 +1,172 @@
+package agent
+
+import (
+	"context"
+	"io"
+	"log"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"on4g-mc/internal/doctor"
+	"on4g-mc/internal/spec"
+)
+
+const (
+	maxHeals = 25               // 一次開機最多自動處理幾輪
+	hangFor  = 10 * time.Second // 說自己當掉之後，紀錄這麼久沒動靜就不等了
+	recent   = 10 * time.Minute // 剛當掉的才處理；很久以前就停著的不要自己開起來
+)
+
+// 安裝程式靠這些檔案判斷「已經裝好了」；刪掉才會照新的設定重裝一次。
+var manifests = []string{".modrinth-modpack-manifest.json", ".curseforge-manifest.json"}
+
+// read 讀最後幾行紀錄。
+func (a *Agent) read(ctx context.Context, id string, lines int) string {
+	r, err := a.d.Logs(ctx, id, lines, false)
+	if err != nil {
+		return ""
+	}
+	defer r.Close()
+	b, _ := io.ReadAll(io.LimitReader(r, 4<<20))
+	return string(b)
+}
+
+// hung：還在開機，紀錄說已經當掉，而且沒有動靜了。模組開的執行緒常讓 Java 停不下來。
+func (a *Agent) hung(ctx context.Context, id string) bool {
+	text := a.read(ctx, id, 1500)
+	dead := doctor.Dead(text)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.recs[id] == nil {
+		return false
+	}
+	u := a.use[id]
+	if !dead || u.dead != text {
+		u.dead, u.deadAt = "", a.now()
+		if dead {
+			u.dead = text
+		}
+		a.use[id] = u
+		return false
+	}
+	return a.now().Sub(u.deadAt) >= hangFor
+}
+
+// heal 處理開不起來的模組包：拿掉不能裝在伺服器的、補回漏裝的，然後再開一次。
+// 回傳 true 表示這次不用再照老方法重試（已經重開了，或知道再試也沒用）。
+func (a *Agent) heal(ctx context.Context, id string) bool {
+	ctx = context.WithoutCancel(ctx)
+	a.mu.Lock()
+	r, err := a.usable(id)
+	if err != nil || r.Halted || r.Restoring != 0 {
+		a.mu.Unlock()
+		return false
+	}
+	rev, need, lost := r.rev, slices.Clone(r.Server.Need), []string{}
+	for _, m := range r.Dropped {
+		lost = append(lost, m.IDs...)
+	}
+	u := a.use[id]
+	a.mu.Unlock()
+
+	i, err := a.d.Inspect(ctx, id)
+	if err != nil || !i.Exists || i.StartedAt == 0 || i.Health == "healthy" || i.OOM || u.up == i.StartedAt || u.looked == i.StartedAt || a.rebooted(i) ||
+		!i.Running && a.now().Sub(time.Unix(i.FinishedAt, 0)) > recent {
+		return false
+	}
+	dir, err := a.k.Mount(id)
+	if err != nil {
+		return false
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	f := doctor.Look(a.read(ctx, id, 5000), root, need, lost)
+	if i.Running && !f.Dead {
+		return false
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if u := a.use[id]; !i.Running { // 停著的看一次就好
+		u.looked = i.StartedAt
+		a.use[id] = u
+	}
+	if r2, err := a.usable(id); err != nil || r2 != r || r.rev != rev {
+		return false // 剛好有人按了關機或重開
+	}
+	pack := r.Server.Kind == spec.Modrinth || r.Server.Kind == spec.CurseForge
+	if pack && r.Heals < maxHeals && (len(f.Drop)+len(f.Need) > 0 || len(leftover(root, r.Server.Removed)) > 0) {
+		if err := a.d.Remove(ctx, id); err != nil { // 先收掉再動檔案，不然安裝程式可能正好放回去
+			log.Printf("%s 自動處理失敗：%v", id, err)
+			return false
+		}
+		for _, m := range f.Drop {
+			if !slices.Contains(r.Server.Removed, m.File) {
+				r.Server.Removed = append(r.Server.Removed, m.File)
+				r.Dropped = append(r.Dropped, m)
+			}
+		}
+		if len(f.Need) > 0 {
+			r.Server.Need = append(r.Server.Need, f.Need...)
+			for _, m := range manifests {
+				root.Remove(m)
+			}
+		}
+		r.Heals, r.Tries = r.Heals+1, 0
+		log.Printf("%s 第 %d 次自動處理：%s", id, r.Heals, f.Why)
+		if err := a.start(ctx, r); err != nil {
+			log.Printf("%s 自動處理後開不起來：%v", id, err)
+			r.Why, r.Lines = f.Why, f.Lines
+			if err := a.save(); err != nil {
+				log.Print(err)
+			}
+		}
+		return true
+	}
+	if i.Running {
+		if err := a.d.Kill(ctx, id); err != nil {
+			log.Printf("%s 當掉了但是關不掉：%v", id, err)
+			return false
+		}
+	}
+	if f.Why == "" {
+		return false
+	}
+	r.Why, r.Lines, r.Tries = f.Why, f.Lines, 2
+	r.rev++
+	if err := a.save(); err != nil {
+		log.Print(err)
+	}
+	return true
+}
+
+// leftover 是說好要拿掉、卻還在 mods 裡的檔案。只管模組：設定檔遊戲自己會再產生，不能每次都刪。
+func leftover(root *os.Root, removed []string) (out []string) {
+	for _, p := range removed {
+		if strings.HasPrefix(p, "mods/") && strings.HasSuffix(p, ".jar") {
+			if st, err := root.Lstat(p); err == nil && !st.IsDir() {
+				out = append(out, p)
+			}
+		}
+	}
+	return
+}
+
+// sweep 在開機前把拿掉的模組清乾淨；安裝到一半刪的，會被安裝程式放回來。
+func sweep(dir string, removed []string) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	for _, p := range leftover(root, removed) {
+		if err := root.Remove(p); err != nil {
+			log.Print(err)
+		}
+	}
+}

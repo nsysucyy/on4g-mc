@@ -72,6 +72,10 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .note { color: var(--on-stone-dim); }
 .why { background: #5a2616; padding: 12px 14px; border-radius: 3px; }
 .why pre { margin-top: 8px; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: #ffd9cc; max-height: 220px; overflow: auto; }
+.why a { color: inherit; }
+.why p + p { margin-top: 8px; }
+.fixed summary { min-height: 44px; display: inline-flex; align-items: center; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.fixed ul { margin: 6px 0 12px; padding-left: 20px; } .fixed li { overflow-wrap: anywhere; }
 .worlds { display: grid; gap: 20px; }
 @media (min-width: 760px) { .worlds { grid-template-columns: 1fr 1fr; } .worlds .world:only-child { grid-column: 1 / -1; } .hero canvas { height: 220px; } }
 
