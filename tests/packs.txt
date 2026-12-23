@@ -13,7 +13,6 @@ c deceasedcraft 1.18.2 5500
 c beyond-depth 1.20.1 5500
 c homestead-cozy 1.20.1 5500
 c fear-nightfall 1.19.2 5500
-c prominence-2-rpg 1.20.1 5500
 c better-mc-forge-bmc4 1.20.1 5500
 c craftoria 1.21.1 6500
 c integrated-minecraft 1.20.1 6500

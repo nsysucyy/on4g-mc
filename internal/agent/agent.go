@@ -659,7 +659,7 @@ func (a *Agent) List(ctx context.Context) (map[string]spec.Status, error) {
 }
 
 func (a *Agent) tail(ctx context.Context, id string) []string {
-	r, err := a.d.Logs(ctx, id, 60, false)
+	r, err := a.d.Logs(ctx, id, 400, false)
 	if err != nil {
 		return []string{}
 	}

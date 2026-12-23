@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -52,6 +54,29 @@ func TestClassify(t *testing.T) {
 		state, reason := Classify(c.info, c.installed, []string{"前一行", c.lines}, now)
 		if state != c.state || !strings.Contains(reason, c.reason) || (state == "error") != (reason != "") {
 			t.Errorf("%s: 得到 %s %q", c.name, state, reason)
+		}
+	}
+}
+
+// CurseForge 裝不起來有好幾種原因，要各講各的。真正的原因在一大串 Java 位置的最上面。
+func TestCurseForgeReasons(t *testing.T) {
+	b, err := os.ReadFile("testdata/curseforge-unknown.log")
+	must(t, err)
+	failed := dock.Info{Exists: true, StartedAt: 1, ExitCode: 1}
+	last := lastLines(bytes.NewReader(b))
+	if _, why := Classify(failed, false, last, time.Now()); !strings.Contains(why, "網址") || strings.Contains(why, "下載") {
+		t.Errorf("%s\n%s", why, strings.Join(last, "\n"))
+	}
+	if n := strings.Count(strings.Join(last, "\n"), "Unknown mod"); n != 1 || slices.ContainsFunc(last, func(l string) bool { return strings.HasPrefix(l, "at ") }) {
+		t.Errorf("只留最後一次、不留程式位置：\n%s", strings.Join(last, "\n"))
+	}
+	for line, want := range map[string]string{
+		"No matching files found for mod 'x' (5) using fileMatcher 'null': []":                                                 "沒有這個遊戲版本",
+		"The modpack authors have indicated this file is not allowed for project distribution. Please download the client zip": "這個模組包的作者不開放",
+		"The authors of the mod 'Cool' have disallowed project distribution. Manually download the file 'cool.jar' from":       "有模組的作者不開放",
+	} {
+		if _, why := Classify(failed, false, []string{line, "[init] [ERROR] Failed to auto-install CurseForge modpack"}, time.Now()); !strings.Contains(why, want) {
+			t.Errorf("%s → %s", line, why)
 		}
 	}
 }
