@@ -62,7 +62,7 @@ func (f *fakeDock) Create(_ context.Context, sv spec.Server, ip, _ string) error
 	if f.failCreate {
 		return errors.New("docker 壞了")
 	}
-	f.c[sv.ID], f.ips[sv.ID] = dock.Info{Exists: true}, ip
+	f.c[sv.ID], f.ips[sv.ID] = dock.Info{Exists: true, MemMB: sv.MemMB}, ip
 	f.made = append(f.made, sv)
 	return nil
 }
@@ -72,7 +72,7 @@ func (f *fakeDock) Start(_ context.Context, id string) error {
 		return errors.New("沒有這個容器")
 	}
 	f.starts++
-	f.c[id] = dock.Info{Exists: true, Running: true, Health: "starting", StartedAt: time.Now().Unix()}
+	f.c[id] = dock.Info{Exists: true, Running: true, Health: "starting", StartedAt: time.Now().Unix(), MemMB: f.c[id].MemMB}
 	return nil
 }
 func (f *fakeDock) Stop(_ context.Context, id string) error {
@@ -715,6 +715,86 @@ func TestAccessNotRunning(t *testing.T) {
 	if _, err := w.a.SetAccess(ctx, "ffffffffffff", spec.Access{Open: true}); !errors.Is(err, agentclient.ErrNotFound) {
 		t.Error(err)
 	}
+}
+
+// 改記憶體和 CPU：沒開的下次開機生效，開著的直接重開。
+func TestResize(t *testing.T) {
+	w := setup(t)
+	s := sv("a", "amy", 4096)
+	must(t, w.a.Create(ctx, s))
+	if again, err := w.a.Resize(ctx, s.ID, spec.Size{MemMB: 5120, CPU: 2}); again || err != nil {
+		t.Fatal("沒開的不要自己開起來：", again, err)
+	}
+	w.open(t) // 重開主機程式也要記得
+	must(t, w.a.Start(ctx, s.ID))
+	if m := w.d.made[len(w.d.made)-1]; len(w.d.made) != 2 || m.MemMB != 5120 || m.CPU != 2 || m.Name != "amy" {
+		t.Errorf("要用新的大小重建容器：%+v", w.d.made)
+	}
+	w.d.set(s.ID, dock.Info{Exists: true, Running: true, Health: "healthy", StartedAt: 5, MemMB: 5120})
+	w.wait(t, s.ID, "running")
+	if again, err := w.a.Resize(ctx, s.ID, spec.Size{MemMB: 5120, CPU: 2}); again || err != nil || len(w.d.made) != 2 {
+		t.Error("一樣大就不要害人斷線：", again, err)
+	}
+	if again, err := w.a.Resize(ctx, s.ID, spec.Size{MemMB: 6144, CPU: 2}); !again || err != nil {
+		t.Error("開著的要重開：", again, err)
+	}
+	w.wait(t, s.ID, "starting")
+	if m := w.d.made[len(w.d.made)-1]; m.MemMB != 6144 {
+		t.Errorf("%+v", m)
+	}
+}
+
+func TestResizeRefused(t *testing.T) {
+	w := setup(t)
+	a, b := sv("a", "one", 2048), sv("b", "two", 3072)
+	must(t, w.a.Create(ctx, a))
+	must(t, w.a.Create(ctx, b))
+	must(t, w.a.Start(ctx, a.ID))
+	must(t, w.a.Start(ctx, b.ID))
+	for name, to := range map[string]spec.Size{"比主機還大": {MemMB: 6145, CPU: 1}, "太小": {MemMB: 1024, CPU: 1}, "沒有 CPU": {MemMB: 2048},
+		"別台開著，放不下": {MemMB: 3584, CPU: 1}} {
+		if again, err := w.a.Resize(ctx, a.ID, to); again || err == nil {
+			t.Error(name, again, err)
+		}
+	}
+	if len(w.d.made) != 2 || w.a.recs[a.ID].Server.MemMB != 2048 || w.a.recs[a.ID].Stale {
+		t.Error("沒改成就要維持原樣，也不能把人踢掉")
+	}
+	if _, err := w.a.Resize(ctx, "ffffffffffff", spec.Size{MemMB: 2048, CPU: 1}); !errors.Is(err, agentclient.ErrNotFound) {
+		t.Error(err)
+	}
+	w.d.stopGate = make(chan struct{})
+	must(t, w.a.Stop(ctx, b.ID))
+	if _, err := w.a.Resize(ctx, b.ID, spec.Size{MemMB: 2048, CPU: 1}); !errors.Is(err, agentclient.ErrBusy) {
+		t.Error("關到一半不能改：", err)
+	}
+	close(w.d.stopGate)
+	w.wait(t, b.ID, "stopped")
+	if again, err := w.a.Resize(ctx, b.ID, spec.Size{MemMB: 6144, CPU: 1}); again || err != nil {
+		t.Error("沒開的可以先改大，開機時才看有沒有位子：", err)
+	}
+	if err := w.a.Start(ctx, b.ID); !errors.Is(err, agentclient.ErrFull) {
+		t.Error(err)
+	}
+}
+
+// 改小的那台還沒關完，記憶體還沒還，別台不能先拿去用。
+func TestResizeHoldsMemory(t *testing.T) {
+	w := setup(t)
+	a, b := sv("a", "one", 5120), sv("b", "two", 4096)
+	must(t, w.a.Create(ctx, a))
+	must(t, w.a.Create(ctx, b))
+	must(t, w.a.Start(ctx, a.ID))
+	w.d.stopGate = make(chan struct{})
+	if again, err := w.a.Resize(ctx, a.ID, spec.Size{MemMB: 2048, CPU: 1}); !again || err != nil {
+		t.Fatal(again, err)
+	}
+	if err := w.a.Start(ctx, b.ID); !errors.Is(err, agentclient.ErrFull) {
+		t.Error(err)
+	}
+	close(w.d.stopGate)
+	w.wait(t, a.ID, "installing")
+	must(t, w.a.Start(ctx, b.ID))
 }
 
 func TestPlayers(t *testing.T) {

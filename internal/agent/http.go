@@ -129,6 +129,15 @@ func Handler(a *Agent) http.Handler {
 		}
 		reply(w, map[string]bool{"live": live}, err)
 	})
+	each("POST /v1/servers/{id}/size", func(w http.ResponseWriter, r *http.Request, id string) {
+		var to spec.Size
+		err := decode(r, &to)
+		restarted := false
+		if err == nil {
+			restarted, err = a.Resize(r.Context(), id, to)
+		}
+		reply(w, map[string]bool{"restarted": restarted}, err)
+	})
 	each("POST /v1/servers/{id}/bundle", func(w http.ResponseWriter, r *http.Request, id string) {
 		reply(w, ok, a.Bundle(r.Context(), id))
 	})

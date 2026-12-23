@@ -124,6 +124,23 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+// 記憶體上限從容器本身讀，改過大小、還沒重開的才算得準。
+func TestInspect(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "d.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"State":{"Running":true,"StartedAt":"2026-12-23T00:00:00Z","Health":{"Status":"healthy"}},"HostConfig":{"Memory":6442450944}}`)
+	}))
+	i, err := New(sock).Inspect(context.Background(), server().ID)
+	if err != nil || i != (Info{Exists: true, Running: true, Health: "healthy", StartedAt: 1797984000, MemMB: 6144}) {
+		t.Errorf("%+v %v", i, err)
+	}
+}
+
 // Docker 卡住不回應時，每個動作都要在期限內放棄，不能一直等。
 func TestHungDocker(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "d.sock")

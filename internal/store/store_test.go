@@ -249,6 +249,39 @@ func TestNameReuse(t *testing.T) {
 	must(t, s.CreateServer(server(2, "bob", "same", 2048)))
 }
 
+func TestResize(t *testing.T) {
+	s := open(t)
+	approved(t, s, "amy", wide)
+	must(t, s.CreateServer(server(1, "amy", "one", 2048)))
+	must(t, s.CreateServer(server(2, "amy", "two", 2048)))
+	id := server(1, "", "", 0).ID
+	old, err := s.Resize(id, spec.Size{MemMB: 4096, CPU: 1.5}, true)
+	if err != nil || old != (spec.Size{MemMB: 2048, CPU: 0.5}) {
+		t.Fatal("剛好用完額度可以：", old, err)
+	}
+	if sv, _ := s.Server(id); sv.MemMB != 4096 || sv.CPU != 1.5 || sv.DiskGB != 5 {
+		t.Errorf("%+v", sv)
+	}
+	for _, to := range []spec.Size{{MemMB: 4097, CPU: 1.5}, {MemMB: 4096, CPU: 1.6}} {
+		if _, err := s.Resize(id, to, true); !errors.Is(err, ErrQuota) {
+			t.Error(to, err)
+		}
+	}
+	if _, err := s.Resize(id, spec.Size{MemMB: 9000, CPU: 4}, false); err != nil {
+		t.Error("管理員不看額度：", err)
+	}
+	// 額度被調低以後還是能改小，只是不能再變大
+	if _, err := s.Resize(id, spec.Size{MemMB: 8192, CPU: 4}, true); err != nil {
+		t.Error("變小一定可以：", err)
+	}
+	if _, err := s.Resize(id, spec.Size{MemMB: 2048, CPU: 5}, true); !errors.Is(err, ErrQuota) {
+		t.Error(err)
+	}
+	if _, err := s.Resize("ffffffffffff", spec.Size{MemMB: 2048, CPU: 1}, true); !errors.Is(err, ErrNotFound) {
+		t.Error(err)
+	}
+}
+
 func TestLowerQuotaKeepsServers(t *testing.T) {
 	s := open(t)
 	approved(t, s, "amy", wide)

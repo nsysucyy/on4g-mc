@@ -26,8 +26,8 @@ type Mod struct {
 	deps []string // 一定要有的其他模組
 }
 
-// Memory 是記憶體不夠時的說明。開好的伺服器不能改記憶體，所以是另外開一台。
-const Memory = "記憶體不夠。開一台記憶體給多一點的，或換小一點的模組包"
+// Memory 是記憶體不夠時的說明。畫面看到開頭是「記憶體不夠」，會在旁邊放加記憶體的按鈕。
+const Memory = "記憶體不夠，加一點再開就好"
 
 type Finding struct {
 	Dead bool  // 紀錄說遊戲已經當掉；程式不一定會自己結束

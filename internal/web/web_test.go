@@ -124,6 +124,10 @@ func (f *fakeAPI) SetAccess(ctx context.Context, id string, _ spec.Access) (bool
 	return true, f.do(ctx, "access", id)
 }
 
+func (f *fakeAPI) Resize(ctx context.Context, id string, to spec.Size) (bool, error) {
+	return f.st[id].State == "running", f.do(ctx, fmt.Sprintf("resize %d %g", to.MemMB, to.CPU), id)
+}
+
 type fakeSSO map[string]sso.Who
 
 func (f fakeSSO) Lookup(_ context.Context, tok string) sso.Who { return f[tok] }
@@ -447,7 +451,8 @@ func TestHeaders(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.h.ServeHTTP(w, s.req("", "GET", "/", ""))
 	h := w.Header()
-	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") ||
+		!strings.Contains(csp, "connect-src 'self' https://api.modrinth.com https://api.cfwidget.com;") { // 查模組包的版本，從瀏覽器直接問
 		t.Error(csp)
 	}
 	tag := h.Get("Etag")
@@ -776,8 +781,8 @@ func TestAssetsHaveVersion(t *testing.T) {
 		}
 		get("/" + m[1] + m[2])
 	}
-	if n != 7 {
-		t.Errorf("應該有 7 個引用，找到 %d", n)
+	if n != 8 {
+		t.Errorf("應該有 8 個引用，找到 %d", n)
 	}
 }
 
@@ -850,6 +855,60 @@ func TestAccess(t *testing.T) {
 	}
 	if m := s.ok("amy", "GET", "/api/servers/"+id, ""); m["open"] != false {
 		t.Error("主機沒改成，名單也不能改")
+	}
+}
+
+func TestResize(t *testing.T) {
+	s := setup(t)
+	s.approve("amy") // 8 GB、4 核
+	s.approve("bob")
+	id := s.create("amy", "one") // 4 GB、2 核
+	s.create("amy", "two")
+	get := func(who string) map[string]any { return s.ok(who, "GET", "/api/servers/"+id, "") }
+	path := "/api/servers/" + id + "/size"
+	if m := get("amy")["limit"].(map[string]any); m["mem_mb"] != 4096.0 || m["cpu"] != 2.0 {
+		t.Error("兩台把額度用完了，這台不能再大：", m)
+	}
+	if c, m := s.call("amy", "POST", path, `{"mem_mb":4608,"cpu":2}`); c != 409 {
+		t.Error("超過額度：", c, m)
+	}
+	s.ok("amy", "POST", path, `{"mem_mb":2048,"cpu":1}`)
+	if m := get("amy"); m["mem_mb"] != 2048.0 || m["cpu"] != 1.0 || m["limit"].(map[string]any)["mem_mb"] != 4096.0 {
+		t.Error("改小以後要能再改回去：", m)
+	}
+	s.api.set(id, "running")
+	if m := s.ok("amy", "POST", path, `{"mem_mb":4096,"cpu":2}`); m["restarted"] != true {
+		t.Error("開著的會重開，畫面要知道：", m)
+	}
+	if c, _ := s.call("bob", "POST", path, `{"mem_mb":2048,"cpu":1}`); c != 404 {
+		t.Error("別人不能改：", c)
+	}
+	for _, in := range []string{`{"mem_mb":512,"cpu":1}`, `{"mem_mb":4096}`, `{"cpu":1}`, `x`} {
+		if c, _ := s.call("amy", "POST", path, in); c != 400 {
+			t.Error(in, c)
+		}
+	}
+	s.api.fail["resize 2048 1"] = agentclient.ErrFull
+	if c, _ := s.call("amy", "POST", path, `{"mem_mb":2048,"cpu":1}`); c != 409 {
+		t.Error(c)
+	}
+	if m := get("amy"); m["mem_mb"] != 4096.0 || m["cpu"] != 2.0 {
+		t.Error("主機沒改成，名單要改回來：", m)
+	}
+	// 管理員不看額度，只看主機
+	if m := get("boss")["limit"].(map[string]any); m["mem_mb"] != 12288.0 || m["cpu"] != 8.0 {
+		t.Error(m)
+	}
+	s.ok("boss", "POST", path, `{"mem_mb":10240,"cpu":6}`)
+	if c, _ := s.call("boss", "POST", path, `{"mem_mb":10240,"cpu":9}`); c != 400 {
+		t.Error("一台最多 8 核：", c)
+	}
+	if m := get("amy")["limit"].(map[string]any); m["mem_mb"] != 10240.0 || m["cpu"] != 6.0 {
+		t.Error("管理員給過額度外的，滑桿至少要放得下現在的大小：", m)
+	}
+	log := fmt.Sprint(s.ok("boss", "GET", "/api/admin/overview", "")["audit"])
+	if !strings.Contains(log, "resize") || !strings.Contains(log, "4 → 10 GB") {
+		t.Error("要留紀錄：", log)
 	}
 }
 

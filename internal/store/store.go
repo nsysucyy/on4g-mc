@@ -165,9 +165,7 @@ type Auto struct {
 
 func (s *Store) Auto() (Auto, error) { return readAuto(s.db) }
 
-func readAuto(q interface {
-	QueryRow(string, ...any) *sql.Row
-}) (Auto, error) {
+func readAuto(q querier) (Auto, error) {
 	a := Auto{On: true, Quota: Quota{MemMB: 6144, DiskGB: 10, CPU: 2}} // 還沒設過：剛好夠一台中型模組包
 	var v string
 	err := q.QueryRow(`SELECT value FROM settings WHERE key='auto'`).Scan(&v)
@@ -295,6 +293,28 @@ func (s *Store) Decide(admin, username, action, reason string, q Quota) error {
 	return spec.Say("不認得的操作")
 }
 
+const eps = 1e-9 // 0.1 這類小數加起來會有誤差
+
+type querier interface {
+	QueryRow(string, ...any) *sql.Row
+}
+
+// quota 查一個人的額度和已經用掉的。
+func quota(q querier, owner string) (limit, used Quota, err error) {
+	u, err := scanUser(q.QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`, owner))
+	if errors.Is(err, ErrNotFound) || err == nil && u.Status == "suspended" {
+		return limit, used, ErrSuspended
+	}
+	if err != nil {
+		return
+	}
+	free, err := readAuto(q)
+	if err == nil {
+		err = q.QueryRow(usedSQL, owner).Scan(&used.MemMB, &used.DiskGB, &used.CPU)
+	}
+	return allowed(u, free), used, err
+}
+
 const usedSQL = `SELECT COALESCE(SUM(mem),0), COALESCE(SUM(disk),0), COALESCE(SUM(cpu),0)
 	FROM servers WHERE owner=? AND deleted_at IS NULL`
 
@@ -313,23 +333,10 @@ func (s *Store) create(sv spec.Server, limited bool) error {
 		return err
 	}
 	defer tx.Rollback()
-	u, err := scanUser(tx.QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`, sv.Owner))
-	if errors.Is(err, ErrNotFound) || err == nil && u.Status == "suspended" {
-		return ErrSuspended
-	}
+	limit, used, err := quota(tx, sv.Owner)
 	if err != nil {
 		return err
 	}
-	free, err := readAuto(tx)
-	if err != nil {
-		return err
-	}
-	var used Quota
-	limit := allowed(u, free)
-	if err := tx.QueryRow(usedSQL, sv.Owner).Scan(&used.MemMB, &used.DiskGB, &used.CPU); err != nil {
-		return err
-	}
-	const eps = 1e-9 // 0.1 這類小數加起來會有誤差
 	if limited && (used.MemMB+sv.MemMB > limit.MemMB ||
 		used.DiskGB+sv.DiskGB > limit.DiskGB || used.CPU+sv.CPU > limit.CPU+eps) {
 		return ErrQuota
@@ -403,6 +410,41 @@ func (s *Store) SetAccess(id string, ac spec.Access) error {
 		return ErrNotFound
 	}
 	return err
+}
+
+// Resize 改一台的大小，回傳原本多大。limited 的話，變大的部分不能超過擁有者的額度；變小一定可以。
+func (s *Store) Resize(id string, to spec.Size, limited bool) (old spec.Size, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return old, err
+	}
+	defer tx.Rollback()
+	sv, err := scanServer(tx.QueryRow(`SELECT `+serverCols+` FROM servers WHERE id=? AND deleted_at IS NULL`, id))
+	if err != nil {
+		return old, err
+	}
+	old = spec.Size{MemMB: sv.MemMB, CPU: sv.CPU}
+	if limited {
+		most, err := room(tx, sv)
+		if err != nil {
+			return old, err
+		}
+		if to.MemMB > most.MemMB || to.CPU > most.CPU+eps {
+			return old, ErrQuota
+		}
+	}
+	if _, err := tx.Exec(`UPDATE servers SET mem=?, cpu=? WHERE id=?`, to.MemMB, to.CPU, id); err != nil {
+		return old, err
+	}
+	return old, tx.Commit()
+}
+
+// Room 是這台最大能改到多大，不會比現在小。
+func (s *Store) Room(sv spec.Server) (spec.Size, error) { return room(s.db, sv) }
+
+func room(q querier, sv spec.Server) (most spec.Size, err error) {
+	limit, used, err := quota(q, sv.Owner)
+	return spec.Size{MemMB: max(sv.MemMB, limit.MemMB-used.MemMB+sv.MemMB), CPU: max(sv.CPU, limit.CPU-used.CPU+sv.CPU)}, err
 }
 
 func (s *Store) DeleteServer(id string) error {

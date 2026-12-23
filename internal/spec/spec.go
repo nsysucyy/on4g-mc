@@ -120,6 +120,12 @@ type Access struct {
 	Players []string `json:"players"`
 }
 
+// Size 是開好以後還能改的大小。
+type Size struct {
+	MemMB int     `json:"mem_mb"`
+	CPU   float64 `json:"cpu"`
+}
+
 type Host struct {
 	PoolMB     int `json:"pool_mb"`
 	UsedMB     int `json:"used_mb"`

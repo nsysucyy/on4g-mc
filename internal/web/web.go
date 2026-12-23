@@ -96,6 +96,7 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 	s.mux.HandleFunc("POST /api/servers/{id}/delete", s.server(true, s.remove))
 	s.mux.HandleFunc("POST /api/servers/{id}/command", s.server(true, s.command))
 	s.mux.HandleFunc("POST /api/servers/{id}/access", s.server(true, s.access))
+	s.mux.HandleFunc("POST /api/servers/{id}/size", s.server(true, s.resize))
 	s.mux.HandleFunc("GET /api/status/{name}", s.status)
 	s.mux.HandleFunc("POST /api/servers/{id}/public", s.server(true, s.setPublic))
 	s.mux.HandleFunc("POST /api/servers/{id}/bundle", s.server(true, s.bundle))
@@ -145,7 +146,7 @@ func versioned(files fs.FS, tag string) map[string][]byte {
 
 func (s *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' https://api.modrinth.com https://api.cfwidget.com; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Cache-Control", "no-cache")

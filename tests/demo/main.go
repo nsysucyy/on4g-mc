@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"on4g-mc/internal/agentclient"
+	"on4g-mc/internal/doctor"
 	"on4g-mc/internal/spec"
 	"on4g-mc/internal/sso"
 	"on4g-mc/internal/store"
@@ -140,7 +141,7 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 		if b.state == "installing" && time.Since(b.started) > 3*time.Second || b.state == "starting" && time.Since(b.started) > 8*time.Second {
 			b.state = "running"
 			b.lines = append(b.lines, `[19:52:31] [Server thread/INFO]: Done (24.117s)! For help, type "help"`)
-			if strings.HasPrefix(b.sv.Name, "bad") {
+			if strings.HasPrefix(b.sv.Name, "bad") || strings.HasPrefix(b.sv.Name, "oom") && b.sv.MemMB < 4096 {
 				b.state = "error"
 			}
 		}
@@ -173,6 +174,10 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = 420, 96, b.started.Unix()
 		case "error":
 			st.Reason = "沒有這個遊戲版本可以裝，換一個版本試試"
+			if strings.HasPrefix(b.sv.Name, "oom") {
+				st.Reason = doctor.Memory
+				break
+			}
 			st.LastLines = []string{"[init] Resolving type given FORGE", "ERROR : Minecraft version 1.20.99 not available from Forge", "[init] [ERROR] Failed to install Forge"}
 		}
 		if n := time.Since(b.packed); n < 3*time.Second {
@@ -302,6 +307,21 @@ func (f *fake) SetAccess(_ context.Context, id string, ac spec.Access) (live boo
 		b.sv.Open, b.sv.Players, live = ac.Open, ac.Players, b.state == "running"
 		return nil
 	})
+	return
+}
+
+func (f *fake) Resize(ctx context.Context, id string, to spec.Size) (on bool, err error) {
+	err = f.with(id, func(b *box) error {
+		on = b.state != "stopped" && b.state != "error"
+		b.sv.MemMB, b.sv.CPU = to.MemMB, to.CPU
+		if b.state == "error" {
+			b.state = "stopped"
+		}
+		return nil
+	})
+	if err == nil && on {
+		err = f.Restart(ctx, id)
+	}
 	return
 }
 

@@ -34,6 +34,7 @@ type API interface {
 	// Download 拿打包好的檔案，at 有給的話是那個時間的世界備份。h 是要一起帶過去的標頭（Range 等）。用完要關 Body。
 	Download(ctx context.Context, id string, at int64, method string, h http.Header) (*http.Response, error)
 	SetAccess(ctx context.Context, id string, ac spec.Access) (live bool, err error) // live：已經生效，不用重開
+	Resize(ctx context.Context, id string, to spec.Size) (restarted bool, err error) // 開著的會自己重開
 }
 
 var (
@@ -150,6 +151,12 @@ func (c *Client) SetAccess(ctx context.Context, id string, ac spec.Access) (bool
 	var out struct{ Live bool }
 	err := c.call(ctx, "POST", one(id, "/access"), ac, &out)
 	return out.Live, err
+}
+
+func (c *Client) Resize(ctx context.Context, id string, to spec.Size) (bool, error) {
+	var out struct{ Restarted bool }
+	err := c.call(ctx, "POST", one(id, "/size"), to, &out)
+	return out.Restarted, err
 }
 
 func (c *Client) Bundle(ctx context.Context, id string) error {

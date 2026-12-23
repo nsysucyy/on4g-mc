@@ -234,7 +234,7 @@ func (a *Agent) Create(ctx context.Context, sv spec.Server) error {
 		return err
 	}
 	if sv.MemMB > a.cfg.PoolMB {
-		return spec.Say("主機最多只能給遊戲 %.1f GB 記憶體", float64(a.cfg.PoolMB)/1024)
+		return a.tooBig()
 	}
 	r, err := a.reserve(sv)
 	if err != nil {
@@ -354,7 +354,10 @@ func (a *Agent) usedMB(ctx context.Context, l []slot) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if i.Running || s.hold || a.again(&s.r, i) {
+		switch {
+		case i.Running: // 剛改小、還沒關完的，記憶體還沒還
+			sum += max(i.MemMB, s.r.Server.MemMB)
+		case s.hold || a.again(&s.r, i):
 			sum += s.r.Server.MemMB
 		}
 	}
@@ -453,9 +456,15 @@ func (a *Agent) halt(id string, again, slept bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r, err := a.usable(id)
-	if err != nil {
-		return err
+	if err == nil {
+		a.close(r, again, slept)
 	}
+	return err
+}
+
+// close 要在鎖內呼叫。
+func (a *Agent) close(r *record, again, slept bool) {
+	id := r.Server.ID
 	a.busy[id], a.hold[id] = "stopping", again
 	a.bg.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -481,7 +490,55 @@ func (a *Agent) halt(id string, again, slept bool) error {
 			log.Printf("%s 關機或重開失敗：%v", id, err)
 		}
 	})
-	return nil
+}
+
+// Resize 改記憶體和 CPU。大小寫在容器裡，要重建才算數：開著的直接重開，沒開的下次開機生效。
+func (a *Agent) Resize(ctx context.Context, id string, to spec.Size) (restarted bool, err error) {
+	ctx = context.WithoutCancel(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r, err := a.usable(id)
+	if err != nil {
+		return false, err
+	}
+	old, stale := r.Server, r.Stale
+	next := old
+	next.MemMB, next.CPU = to.MemMB, to.CPU
+	if err := next.Validate(); err != nil {
+		return false, err
+	}
+	if next.MemMB > a.cfg.PoolMB {
+		return false, a.tooBig()
+	}
+	if to == (spec.Size{MemMB: old.MemMB, CPU: old.CPU}) {
+		return false, nil
+	}
+	i, err := a.d.Inspect(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if i.Running { // 先看重開後放不放得下，不然關了就開不回來
+		used, err := a.usedMB(ctx, a.slots(id))
+		if err != nil {
+			return false, err
+		}
+		if free := a.cfg.PoolMB - used; next.MemMB > free {
+			return false, spec.Say("主機目前最多只能給這台 %.4g GB，等別人關機後再加", float64(free/512)/2)
+		}
+	}
+	r.Server, r.Stale = next, true
+	if err := a.save(); err != nil {
+		r.Server, r.Stale = old, stale
+		return false, err
+	}
+	if i.Running {
+		a.close(r, true, false)
+	}
+	return i.Running, nil
+}
+
+func (a *Agent) tooBig() error {
+	return spec.Say("主機最多只能給遊戲 %.1f GB 記憶體", float64(a.cfg.PoolMB)/1024)
 }
 
 // Drain 等背景的關機和重開做完，結束程式前呼叫。

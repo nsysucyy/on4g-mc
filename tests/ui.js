@@ -6,6 +6,12 @@ const root = __dirname + '/..', only = process.argv[2], shots = process.argv[3];
 if (!['手機', '電腦'].includes(only)) { console.log('用法：node tests/ui.js 手機|電腦 [截圖資料夾]'); process.exit(2); }
 const addr = '127.0.0.1:' + (only === '手機' ? 18013 : 18014), base = 'http://' + addr;
 let failed = 0;
+const PACKS = {
+  'better-adventures-plus-plus': { title: 'Better Adventures+', project_type: 'modpack', server_side: 'required', game_versions: ['1.19.2', '1.20.1', '1.21.1'], mods: { '1.21.1': 52, '1.20.1': 368, '1.19.2': 120 } },
+  'zombie-invade-100-days': { title: 'Zombie Invade 100 Days', project_type: 'modpack', server_side: 'required', game_versions: ['1.20.1'], mods: { '1.20.1': 146 } },
+  'all-the-mods-10': { title: 'All the Mods 10 - ATM10', type: 'Modpacks', categories: ['Extra Large', 'Tech'], files: [{ id: 10433859, versions: ['1.21.1', 'NeoForge'] }] },
+  rlcraft: { title: 'RLCraft', type: 'Modpacks', categories: [], files: [{ id: 4612979, versions: ['1.12.2'] }] },
+};
 const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if (!ok) failed++; };
 
 (async () => {
@@ -28,6 +34,12 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
       p.setDefaultTimeout(8000);
       p.on('console', m => m.type() === 'error' && errors.push(m.text()));
       p.on('pageerror', e => errors.push(String(e)));
+      await c.route(/^https:\/\/api\.(modrinth|cfwidget)\.com\//, async r => { // 假裝是那兩個網站，內容照真的
+        const at = new URL(r.request().url()), pack = at.pathname.split('/').find(x => PACKS[x]), d = PACKS[pack];
+        await new Promise(f => setTimeout(f, 300));
+        await r.fulfill({ status: d ? 200 : 404, headers: { 'access-control-allow-origin': '*' }, json: !d ? {} : at.pathname.endsWith('/version')
+          ? [{ dependencies: Array(d.mods[JSON.parse(at.searchParams.get('game_versions'))[0]]).fill({ dependency_type: 'embedded' }) }] : d });
+      });
       await p.goto(base + '/');
       return p;
     };
@@ -105,8 +117,24 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByText('一起玩的人').waitFor();
     check(await p.locator('#mem').getAttribute('max') === '8192', size + '｜滑桿最多到剩餘額度');
     check(await p.locator('#mem').inputValue() === '6144', size + '｜開服預設 6 GB');
-    await p.locator('#pack').fill('https://modrinth.com/modpack/fabulously-optimized');
-    await p.getByLabel('遊戲版本').fill('1.20.1');
+    const link = async t => { await p.locator('#pack').fill(t); }, found = p.locator('.found');
+    await link('https://modrinth.com/mod/sodium');
+    await p.getByText('這一頁不是模組包').waitFor();
+    await link('https://modrinth.com/modpack/typo-typo');
+    await p.getByText('找不到這個模組包').waitFor();
+    check(await p.getByLabel('遊戲版本').isEditable(), size + '｜查不到就自己填版本');
+    await link('https://www.curseforge.com/minecraft/modpacks/rlcraft');
+    await p.getByText('只支援 1.17 以上').waitFor();
+    await link('https://www.curseforge.com/minecraft/modpacks/all-the-mods-10/files/all?page=1');
+    await found.getByText('All the Mods 10').waitFor();
+    check(/1\.21\.1/.test(await found.innerText()) && await p.getByLabel('遊戲版本').count() === 0 | !await p.getByLabel('遊戲版本').first().isVisible(), size + '｜只有一個版本就不用選');
+    check(await p.locator('#mem').inputValue() === '8192', size + '｜大型模組包自動給 8 GB');
+    await link('https://modrinth.com/modpack/better-adventures-plus-plus?x=1');
+    await found.getByText('52 個模組').waitFor();
+    check(await p.getByLabel('遊戲版本').inputValue() === '1.21.1' && await p.locator('#mem').inputValue() === '4096', size + '｜貼網址就帶出最新版本和建議記憶體');
+    await p.getByLabel('遊戲版本').selectOption('1.20.1');
+    await found.getByText('Minecraft 1.20.1，368 個模組').waitFor();
+    check(await p.locator('#mem').inputValue() === '8192', size + '｜換版本，建議的記憶體跟著變');
     await p.getByLabel('一起玩的人').fill('Amy_1, Bob');
     await p.locator('#mem').fill('4096');
     await p.getByRole('button', { name: '開伺服器' }).click();
@@ -139,6 +167,17 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByRole('tab', { name: '設定' }).click();
     check(await p.getByLabel('一起玩的人').inputValue() === 'Amy_1, Bob', size + '｜設定看得到名單');
     await look(p, '7 設定');
+    // 開好以後改記憶體
+    const saveSize = p.getByRole('button', { name: '儲存並重開' });
+    check(await saveSize.isDisabled() && await p.locator('#s-mem').getAttribute('max') === '8192', size + '｜改記憶體最多到額度，沒動就不能按');
+    await p.locator('#s-mem').fill('6144');
+    await p.waitForTimeout(5500);
+    check(await p.locator('#s-mem').inputValue() === '6144', size + '｜拉到一半不會被更新蓋掉');
+    await look(p, '31 改記憶體');
+    await saveSize.click();
+    await p.getByText('改好了，正在重開').waitFor();
+    await p.locator('.hero .state', { hasText: '運作中' }).waitFor({ timeout: 12000 });
+    check(/\/ 6 GB/.test(await p.locator('.hero .meter').first().innerText()), size + '｜重開後就是新的大小');
     check(await p.getByRole('tab', { name: '檔案' }).count() === 0, size + '｜自己開的也看不到檔案');
     const open1 = await open();
     await open1.goto(base + '/#/status/' + name);
@@ -218,13 +257,13 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByRole('tab', { name: '設定' }).click();
     await p.getByLabel('知道網址的人').check();
     await p.getByLabel(/遊戲裡的管理者/).fill('');
-    await p.getByRole('button', { name: '儲存' }).click();
+    await p.getByRole('button', { name: '儲存', exact: true }).click();
     await p.getByText('已經生效').waitFor();
     await p.reload();
     await p.getByRole('tab', { name: '設定' }).click();
     check(await p.getByLabel('知道網址的人').isChecked(), size + '｜改成不用名單會記住');
     await p.getByLabel('名單上的人').check();
-    await p.getByRole('button', { name: '儲存' }).click();
+    await p.getByRole('button', { name: '儲存', exact: true }).click();
     await p.getByRole('alert').getByText('Minecraft ID').waitFor();
     await p.goto(base + '/#/');
     await p.locator('.world', { hasText: name }).waitFor();
@@ -269,6 +308,10 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByText('已關機').first().waitFor();
     await look(p, '10 已關機');
     await p.getByRole('tab', { name: '設定' }).click();
+    await p.locator('#s-cpu').fill('1');
+    await p.getByRole('button', { name: '儲存大小' }).click();
+    await p.getByText('改好了，下次開機生效').waitFor();
+    check(await p.locator('.hero .state').innerText() === '已關機', size + '｜關著改大小不會自己開起來');
     await p.getByRole('button', { name: '刪除這台' }).click();
     const del = p.getByRole('dialog');
     check(await del.getByRole('button', { name: '刪除' }).isDisabled(), size + '｜名字沒打對不能刪');
@@ -303,6 +346,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
       await boss.getByLabel('名字').fill(`boss-${u}-${i}`);
       await boss.getByLabel('一起玩的人').fill('Boss_1');
       check(await boss.locator('#mem').getAttribute('max') === '12288', size + '｜管理員的滑桿到主機上限');
+      check(await boss.locator('#mem').inputValue() === '4096', size + '｜原版預設 4 GB');
       if (i === 1) await look(boss, '12 管理員開服');
       await boss.locator('#mem').fill('2048');
       await boss.getByLabel(/EULA/).check();
@@ -328,7 +372,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     // 模組包自動處理過
     await boss.goto(base + '/#/new');
     await boss.locator('#pack').fill('https://modrinth.com/modpack/zombie-invade-100-days');
-    await boss.getByLabel('遊戲版本').fill('1.20.1');
+    await boss.locator('.found').getByText('146 個模組').waitFor();
     await boss.getByLabel('名字').fill('fix-' + u);
     await boss.getByLabel('一起玩的人').fill('Boss_1');
     await boss.locator('#mem').fill('2048');
@@ -340,6 +384,24 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await boss.waitForTimeout(6000);
     check(await boss.getByText('CIT Resewn').isVisible(), size + '｜打開後不會自己收起來');
     await look(boss, '30 自動處理');
+
+    // 記憶體不夠：一鍵加大再開
+    await p.goto(base + '/#/new');
+    await p.getByLabel('原版').check();
+    await p.getByLabel('名字').fill('oom-' + u);
+    await p.getByLabel('遊戲版本').fill('1.21.1');
+    await p.getByLabel('一起玩的人').fill('Amy_1');
+    await p.locator('#mem').fill('2048');
+    await p.getByLabel(/EULA/).check();
+    await p.getByRole('button', { name: '開伺服器' }).click();
+    const bigger = p.getByRole('button', { name: '加到 4 GB 再開' });
+    await bigger.waitFor({ timeout: 12000 });
+    check(await p.getByRole('button', { name: '照樣開機' }).count() === 1, size + '｜也可以照樣開');
+    await look(p, '32 記憶體不夠');
+    await bigger.click();
+    await p.locator('.hero .state', { hasText: '運作中' }).waitFor({ timeout: 15000 });
+    check(await bigger.count() === 0, size + '｜按一下加大就開起來');
+    await p.evaluate(async name => fetch(`/api/servers/${location.hash.split('/').pop()}/delete`, { method: 'POST', body: JSON.stringify({ name }) }), 'oom-' + u); // 讓出額度
 
     // 失敗的樣子
     await p.goto(base + '/#/new');

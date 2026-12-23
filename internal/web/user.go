@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -141,10 +142,59 @@ func (s *Web) show(w http.ResponseWriter, r *http.Request, m me, sv spec.Server)
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Wait)
 	defer cancel()
 	v, notice := s.views(ctx, []spec.Server{sv})
+	limit, err := s.limit(ctx, m, sv)
+	if err != nil && !errors.Is(err, store.ErrSuspended) {
+		s.fail(w, err)
+		return
+	}
 	s.json(w, 200, struct {
 		view
-		Notice string `json:"notice"`
-	}{v[0], notice})
+		Notice string    `json:"notice"`
+		Limit  spec.Size `json:"limit"` // 最大能改到多大
+	}{v[0], notice, limit})
+}
+
+// limit：管理員沒有額度，看主機多大。
+func (s *Web) limit(ctx context.Context, m me, sv spec.Server) (spec.Size, error) {
+	if !m.Admin {
+		return s.db.Room(sv)
+	}
+	h, _ := s.api.Host(ctx) // 連不到主機就先不給加
+	return spec.Size{MemMB: max(sv.MemMB, h.PoolMB), CPU: max(sv.CPU, maxCPU)}, nil
+}
+
+// resize 改記憶體和 CPU。先在名單上佔好額度再改主機，主機沒改成就改回來。
+func (s *Web) resize(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
+	var to, old spec.Size
+	err := decode(w, r, &to)
+	if err == nil {
+		next := sv
+		next.MemMB, next.CPU = to.MemMB, to.CPU
+		err = next.Validate()
+	}
+	if err == nil && m.Admin && to.CPU > maxCPU {
+		err = spec.Say("一台最多 %d 核", maxCPU)
+	}
+	if err == nil {
+		old, err = s.db.Resize(sv.ID, to, !m.Admin)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*s.cfg.Wait)
+	defer cancel()
+	restarted, err := s.api.Resize(ctx, sv.ID, to)
+	if err != nil {
+		if _, e := s.db.Resize(sv.ID, old, false); e != nil {
+			log.Printf("%s 的大小沒改回來：%v", sv.Name, e)
+		}
+		s.fail(w, err)
+		return
+	}
+	s.audit(m.Username, "resize", sv.Name, fmt.Sprintf("記憶體 %.4g → %.4g GB、CPU %g → %g 核",
+		float64(old.MemMB)/1024, float64(to.MemMB)/1024, old.CPU, to.CPU))
+	s.json(w, 200, map[string]bool{"restarted": restarted})
 }
 
 func newID() string {

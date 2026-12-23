@@ -1,4 +1,5 @@
 import { draw } from './terrain.js';
+import { parse, look, weigh } from './pack.js';
 
 const $ = s => document.querySelector(s), page = $('#page'), top = $('#top');
 let me = {}, leave = [], token = 0; // leave：離開這頁時要收掉的東西
@@ -251,6 +252,12 @@ function world(v) {
       : h('p', { class: 'note' }, v.state === 'installing' ? minutes(v) : `${gb(v.mem_mb)} 記憶體，Minecraft ${v.version}`)));
 }
 
+const lookup = async url => {
+  const r = await fetch(url, { signal: AbortSignal.timeout(12000) });
+  if (!r.ok) throw Object.assign(new Error(r.statusText), { status: r.status });
+  return r.json();
+};
+
 async function newPage() {
   const l = left();
   if (me.admin && me.status !== 'suspended') { // 管理員的上限是主機本身
@@ -270,10 +277,10 @@ async function newPage() {
   const err = h('p', { class: 'alert', role: 'alert', hidden: true }), full = h('p', { class: 'alert', hidden: true });
   const radio = (name, value, text, on) => h('label', {}, h('input', { type: 'radio', name, value, checked: !!on, onchange: sync }), text);
   const name = h('input', { id: 'name', maxLength: 20, autocapitalize: 'none', autocomplete: 'off', spellcheck: false, oninput: sync, placeholder: 'create-amy' });
-  const pack = h('input', { id: 'pack', type: 'url', autocomplete: 'off', placeholder: 'https://modrinth.com/modpack/…' });
+  const pack = h('input', { id: 'pack', type: 'url', autocomplete: 'off', placeholder: 'https://modrinth.com/modpack/…', oninput: () => { clearTimeout(typing); typing = setTimeout(find, 300); } });
   const version = h('input', { id: 'version', list: 'versions', autocomplete: 'off', placeholder: '1.20.1' });
   const [accessBox, access] = accessFields({ open: false, players: [] });
-  const slider = (id, min, max, step, value) => h('input', { id, type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), oninput: sync });
+  const slider = (id, min, max, step, value) => h('input', { id, type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), oninput: e => { if (e.target === mem) picked = true; sync(); } });
   const mem = slider('mem', 2048, maxMem, 512, Math.min(maxMem, 6144)), cpu = slider('cpu', .5, l.cpu, .5, Math.min(l.cpu, 2)), disk = slider('disk', 5, l.disk, 1, Math.min(l.disk, 10));
   const out = { mem: h('output', { for: 'mem' }), cpu: h('output', { for: 'cpu' }), disk: h('output', { for: 'disk' }) };
   const addr = h('p', { class: 'hint' }), eula = h('input', { type: 'checkbox', id: 'eula' });
@@ -281,15 +288,56 @@ async function newPage() {
   const art = h('div', { class: 'world full' });
   const form = h('form', { noValidate: true });
   const vanilla = () => form.elements.mode?.value === 'vanilla';
-  const packBox = h('div', { class: 'field' }, h('label', { for: 'pack' }, '模組包連結'), pack, h('p', { class: 'hint' }, '到 Modrinth 或 CurseForge 打開模組包的頁面，把網址貼過來。'));
-  const verHint = h('p', { class: 'hint' }), memHint = h('p', { class: 'hint' });
+  const found = h('div', { role: 'status' });
+  const packBox = h('div', { class: 'field' }, h('label', { for: 'pack' }, '模組包連結'), pack, h('p', { class: 'hint' }, '到 Modrinth 或 CurseForge 打開模組包的頁面，把網址貼過來。'), found);
+  const many = h('select', { id: 'many', hidden: true }), verLabel = h('label', { for: 'version' }, '遊戲版本'), verHint = h('p', { class: 'hint' });
+  const verBox = h('div', { class: 'field' }, verLabel, version, many,
+    h('datalist', { id: 'versions' }, ['1.21.1', '1.20.1', '1.19.2', '1.18.2', '1.16.5', '1.12.2'].map(v => h('option', { value: v }))), verHint);
+  const memHint = h('p', { class: 'hint' });
   const send = h('button', {}, '開伺服器');
-  let shown, free = Infinity;
+  let shown, free = Infinity, picked = false, typing, looking, pasted, info, size; // info：這個模組包叫什麼、能裝哪些版本；size：建議多大
+  // find 查貼上來的模組包，查得到就把遊戲版本和記憶體填好
+  function find() {
+    clearTimeout(typing);
+    const text = pack.value.trim();
+    if (text === pasted) return looking;
+    pasted = text;
+    if (info) version.value = ''; // 上一個模組包的版本不算數
+    info = size = null;
+    const p = parse(text), still = () => pasted === text;
+    const tell = (...x) => found.replaceChildren(...x);
+    const failed = e => { if (still()) { tell(h('p', { class: 'alert' }, e.message)); sync(); } };
+    if (!p || p.error) { tell(); if (text) failed(new Error(p?.error || '認不出這個網址。請貼 Modrinth 或 CurseForge 模組包的頁面網址。')); return looking = sync(); }
+    tell(h('p', { class: 'hint' }, '正在查這個模組包…'));
+    sync();
+    const card = () => tell(h('div', { class: 'found' }, h('b', {}, info.name), h('span', {}, [version.value && 'Minecraft ' + version.value, size?.mods > 0 && size.mods + ' 個模組'].filter(Boolean).join('，'))),
+      info.warn && h('p', { class: 'alert' }, info.warn));
+    const measure = async () => { // 換了遊戲版本，模組數量也會不一樣
+      const v = version.value, s = await weigh(p, info, v, lookup);
+      if (!still() || version.value !== v) return;
+      size = s;
+      card(); sync();
+    };
+    return looking = look(p, lookup).then(async i => {
+      if (!still()) return;
+      info = i;
+      version.value = i.versions[0] || '';
+      many.replaceChildren(...i.versions.map(v => h('option', { value: v }, v)));
+      many.onchange = () => { version.value = many.value; measure(); };
+      card(); sync();
+      if (i.versions.length) await measure();
+    }).catch(failed);
+  }
   function sync() {
     packBox.hidden = vanilla();
-    verHint.textContent = vanilla() ? '跟大家遊戲裡的版本一樣就好。' : '要跟模組包支援的版本一樣，模組包的頁面上有寫。';
-    memHint.textContent = (vanilla() ? '原版 2 到 4 GB 就夠。' : MEM_HINT) + (me.admin ? '' : `你還能用 ${gb(maxMem)}。`) + '開著才會佔用，20 分鐘沒人在線會自動休眠。';
+    const known = !vanilla() && info?.versions.length || 0; // 只有一個版本就不用選，名字旁邊會寫
+    verBox.hidden = known === 1; many.hidden = known < 2; version.hidden = known > 1;
+    verLabel.htmlFor = known > 1 ? 'many' : 'version';
+    verHint.textContent = vanilla() ? '跟大家遊戲裡的版本一樣就好。' : known ? '這個模組包每個版本都能裝，選大家要玩的。' : '貼上網址會自動帶出來。';
+    memHint.textContent = (vanilla() ? '原版 2 到 4 GB 就夠。' : !size ? MEM_HINT : `這個模組包建議 ${gb(size.mem)}。` + (size.mem <= maxMem ? '' : maxMem < 6144 && size.mem > 4096 ? '你剩下的可能不夠，先申請更多比較保險。' : `先用 ${gb(maxMem)} 通常也開得起來，會卡再申請更多。`))
+      + (me.admin ? '' : `你還能用 ${gb(maxMem)}。`) + '不夠的話，開好以後還能再加。開著才會佔用，20 分鐘沒人在線會自動休眠。';
     mem.min = vanilla() ? '1024' : String(Math.min(2048, maxMem));
+    if (!picked) mem.value = String(Math.min(maxMem, vanilla() ? 4096 : size?.mem || 6144)); // 自己拉過就不再動它
     out.mem.textContent = gb(+mem.value); out.cpu.textContent = cpu.value + ' 核'; out.disk.textContent = disk.value + ' GB';
     const n = name.value.trim();
     addr.textContent = n ? `網址會是 ${n.toLowerCase()}.mc.onlte.com` : '3 到 20 個字，小寫英文、數字和 -。網址會用到它。';
@@ -300,9 +348,7 @@ async function newPage() {
   form.append(...[
     h('fieldset', {}, h('legend', {}, '要裝什麼'), h('div', { class: 'pick' }, radio('mode', 'pack', '貼模組包連結', true), radio('mode', 'vanilla', '原版'))),
     packBox,
-    h('div', { class: 'field' }, h('label', { for: 'version' }, '遊戲版本'), version,
-      h('datalist', { id: 'versions' }, ['1.21.1', '1.20.1', '1.19.2', '1.18.2', '1.16.5', '1.12.2'].map(v => h('option', { value: v }))),
-      verHint),
+    verBox,
     h('div', { class: 'field' }, h('label', { for: 'name' }, '名字'), name, addr),
     ...accessBox,
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'mem' }, '記憶體'), out.mem), mem, memHint),
@@ -316,10 +362,11 @@ async function newPage() {
     e.preventDefault();
     err.hidden = true;
     send.disabled = true;
-    const url = pack.value.trim();
     try {
+      if (!vanilla()) await find();
+      const p = parse(pack.value), url = p?.url || pack.value.trim();
       const r = await api('/servers', { name: name.value.trim(), version: version.value.trim(),
-        kind: vanilla() ? 'vanilla' : url.includes('curseforge.com') ? 'curseforge' : 'modrinth', pack: vanilla() ? '' : url,
+        kind: vanilla() ? 'vanilla' : p?.kind || 'modrinth', pack: vanilla() ? '' : url,
         ...access(), mem_mb: +mem.value, cpu: +cpu.value, disk_gb: +disk.value, public: open.checked, eula: eula.checked });
       if (r.notice) toast(r.notice);
       location.hash = '#/s/' + r.id;
@@ -374,13 +421,41 @@ function serverPage(id) {
     es.addEventListener('end', close);
   }
 
+  // 改大小：開著的會自己重開
+  const resize = async to => { const r = await api(`/servers/${id}/size`, to); await load(); return r.restarted; };
+  // 記憶體不夠時，一鍵加大再開
+  const short = v => v.state === 'error' && v.reason.startsWith('記憶體不夠');
+  const bigger = v => Math.min(v.limit.mem_mb, v.mem_mb + 2048);
+  const grow = (n, cpu) => h('button', { type: 'button', onclick: e => busy(e.target, async () => {
+    if (!await resize({ mem_mb: n, cpu })) await api(`/servers/${id}/start`, {});
+    await load();
+  }) }, `加到 ${gb(n)} 再開`);
   const act = (name, text, cls) => h('button', { type: 'button', class: cls, onclick: e => busy(e.target, async () => { await api(`/servers/${id}/${name}`, {}); await load(); }) }, text);
   // 每一塊只在內容變了才換，不然每次更新都會搶走鍵盤焦點和選取的文字
   const slot = cls => { const e = h('div', { class: cls }); let key; return [e, (k, make) => { if (k !== key) { key = k; e.replaceChildren(...[make()].flat(9).filter(Boolean)); } }]; };
-  const [artBox, setArt] = slot(), [titleBox, setTitle] = slot(), [addrBox, setAddr] = slot(), [info, setInfo] = slot('info'), [fixBox, setFix] = slot(), [acts, setActs] = slot(), [backBox, setBack] = slot('access'), [packBox, setPack] = slot('stack');
+  const [artBox, setArt] = slot(), [titleBox, setTitle] = slot(), [addrBox, setAddr] = slot(), [info, setInfo] = slot('info'), [fixBox, setFix] = slot(), [acts, setActs] = slot(), [backBox, setBack] = slot('access'), [packBox, setPack] = slot('stack'), [sizeBox, setSize] = slot('access');
   saveBox.append(backBox, packBox);
   hero.append(artBox, h('div', { class: 'under' }, titleBox, addrBox, info, fixBox, acts));
   let built = false;
+  const sizeSend = h('button', {}), sizeHint = h('p', { class: 'hint' });
+  const sizeNote = v => { sizeSend.textContent = up(v) ? '儲存並重開' : '儲存大小';
+    sizeHint.textContent = up(v) ? '要重開才會生效。世界會先存好，正在玩的人會斷線幾分鐘。' : '下次開機就會用新的大小。'; };
+  function sizeForm(v) {
+    const min = Math.min(v.kind === 'vanilla' ? 1024 : 2048, v.mem_mb), full = v.limit.mem_mb <= v.mem_mb && v.limit.cpu <= v.cpu;
+    const mem = slide('s-mem', '記憶體', min, Math.max(v.mem_mb, Math.floor((v.limit.mem_mb - min) / 512) * 512 + min), 512, v.mem_mb, gb), cpu = slide('s-cpu', 'CPU', .5, v.limit.cpu, .5, v.cpu, n => n + ' 核');
+    const to = () => ({ mem_mb: +mem.input.value, cpu: +cpu.input.value }), sync = () => { const t = to(); sizeSend.disabled = t.mem_mb === v.mem_mb && t.cpu === v.cpu; };
+    for (const x of [mem, cpu]) x.input.addEventListener('input', sync);
+    const err = h('p', { class: 'alert', role: 'alert', hidden: true });
+    sync();
+    return h('form', { onsubmit: async e => {
+      e.preventDefault();
+      err.hidden = true;
+      sizeSend.disabled = true;
+      try { toast(await resize(to()) ? '改好了，正在重開' : '改好了，下次開機生效'); } catch (x) { err.textContent = x.message; err.hidden = false; sync(); }
+    } }, h('h2', {}, '記憶體和 CPU'), mem.node, cpu.node,
+    !me.admin && h('p', { class: 'hint' }, full ? '額度已經用滿了，不能再加大。' : '拉到底是你剩下的額度。', pending() ? '申請更多的還在等審核。' : h('a', { href: '#/apply' }, '申請更多')),
+    sizeHint, err, h('div', {}, sizeSend));
+  }
   const load = async () => {
     const mine = token;
     let v;
@@ -404,11 +479,14 @@ function serverPage(id) {
       v.state === 'asleep' && h('p', { class: 'note' }, '20 分鐘沒人在線，先休眠把記憶體讓出來，世界已經存好。朋友在遊戲裡按加入就會自動叫醒；不想被叫醒就按關機。'),
       v.state === 'restoring' && h('p', { class: 'note' }, '正在把世界換回備份的樣子，做完就能再開。'),
       countdown(v),
-      why(v), up(v) && usage(v)]);
+      why(v), short(v) && bigger(v) <= v.mem_mb && h('p', { class: 'note' }, me.admin ? '已經是主機能給的最大了。' : ['你的額度已經用滿了，', h('a', { href: '#/apply' }, '申請更多'), '，或刪掉別台再來加。']), up(v) && usage(v)]);
     setFix(JSON.stringify([v.dropped, v.short, v.broken, v.added]), () => fixed(v));
-    setActs(v.state + off, () => v.state !== 'suspended' && !['unknown', 'stopping', 'restoring'].includes(v.state) && h('div', { class: 'row' },
-        v.state === 'asleep' ? [act('start', '開機'), act('stop', '關機', 'quiet')] : off ? act('start', '開機') : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));
+    const n = short(v) && bigger(v) > v.mem_mb ? bigger(v) : 0;
+    setActs([v.state, off, n, n && v.cpu].join(), () => v.state !== 'suspended' && !['unknown', 'stopping', 'restoring'].includes(v.state) && h('div', { class: 'row' },
+        v.state === 'asleep' ? [act('start', '開機'), act('stop', '關機', 'quiet')] : off ? [n > 0 && grow(n, v.cpu), act('start', n ? '照樣開機' : '開機', n ? 'quiet' : null)] : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));
     line.disabled = sendBtn.disabled = v.state !== 'running';
+    setSize(JSON.stringify([v.mem_mb, v.cpu, v.limit]), () => sizeForm(v));
+    sizeNote(v);
     const s = v.backups, still = ['suspended', 'installing', 'unknown'].includes(v.state), wait = still || !!s.job || v.bundle?.state === 'packing';
     const back = b => sure(`換回${dayTime(b.at).replace(/^\d/, ' $&')} 的世界`, (off ? '' : '伺服器會先關機，正在玩的人會斷線，換好再自己開回來。') + '這個時間以後蓋的東西都會不見。現在的世界會先另存一份，後悔了可以再換回來。',
       () => api(`/servers/${id}/restore`, { at: b.at }).then(load, e => toast(e.message)), '還原');
@@ -434,15 +512,15 @@ function serverPage(id) {
       built = true;
       const row = (k, t) => [h('dt', {}, k), h('dd', {}, t)];
       setBox.append(h('dl', { class: 'facts' }, row('類型', KIND[v.kind]), v.pack && row('模組包', v.pack), row('遊戲版本', v.version),
-        row('記憶體', gb(v.mem_mb)), row('CPU', v.cpu + ' 核'), row('硬碟', v.disk_gb + ' GB'), v.owner !== me.username && row('擁有者', v.owner)),
-        h('p', { class: 'note' }, '版本和資源建好以後不能改。要換的話，先刪掉再開一台。'));
+        row('硬碟', v.disk_gb + ' GB'), v.owner !== me.username && row('擁有者', v.owner)),
+        h('p', { class: 'note' }, '版本和硬碟建好以後不能改。要換的話，先刪掉再開一台。'));
       const pub = h('input', { type: 'checkbox', id: 'public', checked: v.public, onchange: async () => {
         pub.disabled = true;
         try { await api(`/servers/${id}/public`, { public: pub.checked }); await load(); toast(pub.checked ? '狀態頁公開了' : '狀態頁關掉了'); }
         catch (x) { pub.checked = !pub.checked; toast(x.message); }
         pub.disabled = false;
       } });
-      setBox.prepend(h('div', { class: 'access' }, h('div', { class: 'agree' }, pub, h('label', { for: 'public' }, '公開狀態頁，不用登入就能看'))));
+      setBox.prepend(sizeBox, h('div', { class: 'access' }, h('div', { class: 'agree' }, pub, h('label', { for: 'public' }, '公開狀態頁，不用登入就能看'))));
       const [box, value] = accessFields(v), err = h('p', { class: 'alert', role: 'alert', hidden: true });
       setBox.prepend(h('form', { class: 'access', noValidate: true, onsubmit: e => {
         e.preventDefault();
@@ -589,7 +667,7 @@ function sure(title, text, yes, label = '刪除') {
 }
 
 // ---- 管理
-const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
+const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', resize: '改大小', delete: '刪除', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };

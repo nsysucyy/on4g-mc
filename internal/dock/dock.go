@@ -38,6 +38,7 @@ type Info struct {
 	Health                string
 	ExitCode, Restarts    int
 	StartedAt, FinishedAt int64
+	MemMB                 int // 建容器時給的上限
 }
 
 type Client struct {
@@ -230,6 +231,7 @@ func (c *Client) Remove(ctx context.Context, id string) error {
 func (c *Client) Inspect(ctx context.Context, id string) (Info, error) {
 	var r struct {
 		RestartCount int
+		HostConfig   struct{ Memory int64 }
 		State        struct {
 			Running, OOMKilled    bool
 			ExitCode              int
@@ -245,7 +247,7 @@ func (c *Client) Inspect(ctx context.Context, id string) (Info, error) {
 		return Info{}, err
 	}
 	i := Info{Exists: true, Running: r.State.Running, OOM: r.State.OOMKilled, ExitCode: r.State.ExitCode,
-		Restarts: r.RestartCount, StartedAt: unix(r.State.StartedAt), FinishedAt: unix(r.State.FinishedAt)}
+		Restarts: r.RestartCount, MemMB: int(r.HostConfig.Memory >> 20), StartedAt: unix(r.State.StartedAt), FinishedAt: unix(r.State.FinishedAt)}
 	if r.State.Health != nil {
 		i.Health = r.State.Health.Status
 	}
