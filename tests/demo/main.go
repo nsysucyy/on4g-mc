@@ -154,7 +154,7 @@ func (f *fake) Command(_ context.Context, id, line string) (string, error) {
 type cookie struct{}
 
 func (cookie) Lookup(_ context.Context, tok string) sso.Who {
-	return sso.Who{Username: tok, Name: tok, Email: tok + "@on4g.org", Admin: tok == "boss"}
+	return sso.Who{Username: tok, Name: tok, Email: tok + "@onlte.com", Admin: tok == "boss"}
 }
 
 func main() {

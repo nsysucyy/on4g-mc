@@ -1,5 +1,5 @@
 [Unit]
-Description=寄出 mc.on4g.org 的通知信
+Description=寄出 mc.onlte.com 的通知信
 
 [Service]
 Type=oneshot

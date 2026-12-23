@@ -163,7 +163,7 @@ func TestLifecycle(t *testing.T) {
 	s := sv("a", "amy", 4096)
 	must(t, w.a.Create(ctx, s))
 	w.wait(t, s.ID, "stopped")
-	if want := `{"mappings":{"amy.mc.on4g.org":"10.231.0.10:25565"}}`; w.routes() != want || w.reload == 0 {
+	if want := `{"mappings":{"amy.mc.onlte.com":"10.231.0.10:25565"}}`; w.routes() != want || w.reload == 0 {
 		t.Errorf("%s reload=%d", w.routes(), w.reload)
 	}
 	must(t, w.a.Start(ctx, s.ID))

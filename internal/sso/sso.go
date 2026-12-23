@@ -1,4 +1,4 @@
-// Package sso 向 on4g SSO 查「這個 cookie 是誰」。
+// Package sso 向 onlte SSO 查「這個 cookie 是誰」。
 package sso
 
 import (

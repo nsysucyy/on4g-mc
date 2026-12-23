@@ -1,5 +1,5 @@
 [Unit]
-Description=每分鐘看有沒有 mc.on4g.org 的信要寄
+Description=每分鐘看有沒有 mc.onlte.com 的信要寄
 
 [Timer]
 OnBootSec=2min

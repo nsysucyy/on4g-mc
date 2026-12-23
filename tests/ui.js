@@ -49,7 +49,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
 
     const guest = await open();
     await guest.getByRole('link', { name: '登入' }).first().waitFor();
-    check((await guest.getByRole('link', { name: '登入' }).first().getAttribute('href')).startsWith('https://sso.on4g.org/?redirect='), size + '｜登入連到 SSO');
+    check((await guest.getByRole('link', { name: '登入' }).first().getAttribute('href')).startsWith('https://sso.onlte.com/?redirect='), size + '｜登入連到 SSO');
     await look(guest, '1 首頁');
 
     const p = await open(u);
@@ -94,14 +94,14 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByRole('button', { name: '開伺服器' }).click();
     await p.getByRole('alert').getByText('名字要').waitFor();
     await p.getByLabel('名字').fill(name);
-    await p.getByText(name + '.mc.on4g.org').waitFor();
+    await p.getByText(name + '.mc.onlte.com').waitFor();
     await look(p, '4 新增');
     await p.getByRole('button', { name: '開伺服器' }).click();
     await p.getByText('安裝中').first().waitFor();
     await look(p, '5 安裝中');
     await p.getByText('運作中').first().waitFor({ timeout: 12000 });
     await p.getByRole('button', { name: '複製' }).click();
-    check(await p.evaluate(() => navigator.clipboard.readText()) === name + '.mc.on4g.org', size + '｜複製到的是網址');
+    check(await p.evaluate(() => navigator.clipboard.readText()) === name + '.mc.onlte.com', size + '｜複製到的是網址');
     await p.getByLabel('指令').fill('list');
     await p.getByRole('button', { name: '送出' }).click();
     await p.locator('.console').getByText('執行 list').waitFor();

@@ -16,7 +16,7 @@ type Mail struct {
 	Body    string `json:"body"`
 }
 
-const adminMail = "admin@on4g.org"
+const adminMail = "admin@onlte.com"
 
 var mailRe = regexp.MustCompile(`^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}$`)
 

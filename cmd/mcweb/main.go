@@ -1,4 +1,4 @@
-// mcweb：mc.on4g.org 的網頁。用一般帳號跑，沒有 Docker 權限，要動伺服器都得請 mcagent。
+// mcweb：mc.onlte.com 的網頁。用一般帳號跑，沒有 Docker 權限，要動伺服器都得請 mcagent。
 package main
 
 import (
@@ -36,7 +36,7 @@ func main() {
 	}
 	defer db.Close()
 	h := web.New(web.Config{
-		Origin:  env("MC_ORIGIN", "https://mc.on4g.org"),
+		Origin:  env("MC_ORIGIN", "https://mc.onlte.com"),
 		Allow:   strings.Split(env("MC_ALLOW", "192.168.8.1,192.168.8.200,127.0.0.1"), ","),
 		Outbox:  env("MC_OUTBOX", "/var/lib/on4g-mc/outbox"),
 		Recheck: time.Minute,

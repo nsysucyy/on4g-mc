@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-const Domain = ".mc.on4g.org"
+const Domain = ".mc.onlte.com"
 
 // Write 收「名字 → ip:port」，先寫暫存檔再改名，mc-router 不會讀到寫一半的內容。
 func Write(path string, m map[string]string) error {

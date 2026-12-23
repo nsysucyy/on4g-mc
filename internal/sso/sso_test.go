@@ -13,7 +13,7 @@ func TestLookup(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		if c, err := r.Cookie("on4g_sso"); err == nil && c.Value == "good" {
-			w.Write([]byte(`{"authenticated":true,"username":"amy","name":"Amy","email":"a@on4g.org","role":"admin","can_edit_all":true}`))
+			w.Write([]byte(`{"authenticated":true,"username":"amy","name":"Amy","email":"a@onlte.com","role":"admin","can_edit_all":true}`))
 			return
 		}
 		w.WriteHeader(401)
@@ -24,7 +24,7 @@ func TestLookup(t *testing.T) {
 	c.now = func() time.Time { return now }
 	ctx := context.Background()
 	w := c.Lookup(ctx, "good")
-	if w != (Who{"amy", "Amy", "a@on4g.org", true}) {
+	if w != (Who{"amy", "Amy", "a@onlte.com", true}) {
 		t.Errorf("%+v", w)
 	}
 	c.Lookup(ctx, "good")

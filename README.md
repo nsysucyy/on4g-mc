@@ -1,6 +1,6 @@
 # on4g-mc：自助開 Minecraft 模組伺服器
 
-`mc.on4g.org`。用 on4g SSO 登入、申請、管理員核准後，選模組包就能開一台自己的伺服器，每台有自己的網址 `<名字>.mc.on4g.org`。
+`mc.onlte.com`。用 onlte SSO 登入、申請、管理員核准後，選模組包就能開一台自己的伺服器，每台有自己的網址 `<名字>.mc.onlte.com`。
 
 設計和計畫在 on4g-infra 的 `docs/superpowers/`。目前是第一階段；檔案上傳、備份、自動休眠（第二階段）和腳本排程（第三階段）還沒做。
 

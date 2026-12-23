@@ -18,10 +18,10 @@ def load(path, sender):
         raise ValueError("收件人格式不對")
     msg = EmailMessage()
     msg["Subject"] = m["subject"]  # 有換行會直接報錯
-    msg["From"] = f"on4g 開服 <{sender}>"
+    msg["From"] = f"onlte 開服 <{sender}>"
     msg["To"] = m["to"]
     msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = make_msgid(domain="on4g.org")
+    msg["Message-ID"] = make_msgid(domain="onlte.com")
     msg.set_content(m["body"])
     return msg
 
@@ -59,4 +59,4 @@ def smtp_send(msg):
 
 
 if __name__ == "__main__":
-    sweep(sys.argv[1], os.environ.get("HEALTH_FROM", "health@on4g.org"), smtp_send)
+    sweep(sys.argv[1], os.environ.get("HEALTH_FROM", "health@onlte.com"), smtp_send)

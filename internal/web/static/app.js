@@ -98,7 +98,7 @@ function welcome() {
   page.replaceChildren(h('div', { class: 'land full' }, art,
     h('div', { class: 'pitch' }, h('h1', {}, h('span', {}, '你的模組世界，'), h('span', {}, '開在這裡')),
       h('p', {}, '選一個模組包、取個名字，幾分鐘後朋友就能連進來。'),
-      h('a', { class: 'btn', href: me.login_url }, '用 on4g 帳號登入')),
+      h('a', { class: 'btn', href: me.login_url }, '用 onlte 帳號登入')),
     h('ol', { class: 'layers' },
       h('li', {}, h('h3', {}, '先申請'), h('p', {}, '說一下想玩什麼、幾個人。管理員看過就會給你額度。')),
       h('li', {}, h('h3', {}, '選模組包'), h('p', {}, '貼上 Modrinth 或 CurseForge 的網址，安裝和開機都自動做完。')),
@@ -108,7 +108,7 @@ function welcome() {
 function applyPage() {
   if (me.status === 'pending') {
     page.replaceChildren(h('div', { class: 'stack narrow' }, h('h1', {}, '等管理員審核'),
-      h('p', {}, '申請已經送出。結果會寄到你的 on4g 信箱，回到這一頁也看得到。')));
+      h('p', {}, '申請已經送出。結果會寄到你的 onlte 信箱，回到這一頁也看得到。')));
     every(20, async () => { const m = await api('/me'); if (m.status !== me.status) go(); });
     return;
   }
@@ -202,7 +202,7 @@ function newPage() {
     mem.min = custom && loader() === 'vanilla' ? '1024' : String(Math.min(2048, maxMem));
     out.mem.textContent = gb(+mem.value); out.cpu.textContent = cpu.value + ' 核'; out.disk.textContent = disk.value + ' GB';
     const n = name.value.trim();
-    addr.textContent = n ? `網址會是 ${n.toLowerCase()}.mc.on4g.org` : '3 到 20 個字，小寫英文、數字和 -。網址會用到它。';
+    addr.textContent = n ? `網址會是 ${n.toLowerCase()}.mc.onlte.com` : '3 到 20 個字，小寫英文、數字和 -。網址會用到它。';
     full.hidden = +mem.value <= free;
     full.textContent = `主機目前只剩 ${gb(free === Infinity ? 0 : free)} 記憶體。還是可以先建好，等別人關機後再開。`;
     if (shown !== n) { shown = n; art.replaceChildren(land(n || 'new', 'running')); }
@@ -398,7 +398,7 @@ async function go() {
   }
   const at = location.hash.slice(1) || '/';
   const link = (href, text) => h('a', { href: '#' + href, 'aria-current': at === href ? 'page' : null }, text);
-  top.replaceChildren(h('a', { class: 'home', href: '#/' }, 'on4g 開服'), h('nav', { 'aria-label': '主要' },
+  top.replaceChildren(h('a', { class: 'home', href: '#/' }, 'onlte 開服'), h('nav', { 'aria-label': '主要' },
     me.username ? [me.admin && [link('/', '我的伺服器'), link('/admin', '管理')]] : h('a', { href: me.login_url }, '登入')));
   const s = at.match(/^\/s\/([0-9a-f]{12})$/);
   scrollTo(0, 0);

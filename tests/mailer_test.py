@@ -14,7 +14,7 @@ class T(unittest.TestCase):
 
     def put(self, name, age=0, **m):
         p = self.d / name
-        p.write_text(json.dumps({"to": "amy@on4g.org", "subject": "可以開了", "body": "你好\n"} | m), "utf-8")
+        p.write_text(json.dumps({"to": "amy@onlte.com", "subject": "可以開了", "body": "你好\n"} | m), "utf-8")
         os.utime(p, (time.time() - age,) * 2)
         return p
 
@@ -24,7 +24,7 @@ class T(unittest.TestCase):
         self.sent.append(msg)
 
     def run_it(self):
-        return mailer.sweep(self.d, "health@on4g.org", self.send)
+        return mailer.sweep(self.d, "health@onlte.com", self.send)
 
     def test_send_then_delete(self):
         self.put("1-a.json")
@@ -32,27 +32,27 @@ class T(unittest.TestCase):
         self.run_it()
         self.assertEqual([p.name for p in self.d.iterdir()], ["2-b.tmp"])
         m = self.sent[0]
-        self.assertEqual((m["To"], m["Subject"], m["From"]), ("amy@on4g.org", "可以開了", "on4g 開服 <health@on4g.org>"))
+        self.assertEqual((m["To"], m["Subject"], m["From"]), ("amy@onlte.com", "可以開了", "onlte 開服 <health@onlte.com>"))
         self.assertIn("你好", m.get_content())
 
     def test_keep_on_failure(self):
-        self.bad = {"amy@on4g.org"}
+        self.bad = {"amy@onlte.com"}
         self.put("1-a.json")
-        self.put("2-b.json", to="bob@on4g.org")
+        self.put("2-b.json", to="bob@onlte.com")
         self.run_it()
         self.assertTrue((self.d / "1-a.json").exists())
-        self.assertEqual([m["To"] for m in self.sent], ["bob@on4g.org"], "一封失敗不能擋住別封")
+        self.assertEqual([m["To"] for m in self.sent], ["bob@onlte.com"], "一封失敗不能擋住別封")
 
     def test_give_up_after_a_day(self):
-        self.bad = {"amy@on4g.org"}
+        self.bad = {"amy@onlte.com"}
         self.put("1-a.json", age=25 * 3600)
         self.run_it()
         self.assertTrue((self.d / "failed/1-a.json").exists())
         self.assertFalse((self.d / "1-a.json").exists())
 
     def test_bad_files(self):
-        self.put("1-a.json", to="a@on4g.org, b@evil.example")
-        self.put("2-b.json", to="a@on4g.org\nBcc: x@evil.example")
+        self.put("1-a.json", to="a@onlte.com, b@evil.example")
+        self.put("2-b.json", to="a@onlte.com\nBcc: x@evil.example")
         self.put("3-c.json", subject="x\nBcc: y@evil.example")
         (self.d / "4-d.json").write_text("{")
         (self.d / "5-e.json").symlink_to("/etc/hostname")

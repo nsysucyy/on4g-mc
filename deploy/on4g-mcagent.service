@@ -1,5 +1,5 @@
 [Unit]
-Description=on4g Minecraft 主機管理（唯一能操作 Docker 的程式）
+Description=onlte Minecraft 主機管理（唯一能操作 Docker 的程式）
 Requires=on4g-mc-firewall.service
 After=on4g-mc-firewall.service docker.service on4g-mc-router.service
 

@@ -28,7 +28,7 @@ def check(ok, what):
 class SSO(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = (self.headers.get("Cookie") or "").removeprefix("on4g_sso=")
-        b = json.dumps({"authenticated": bool(u), "username": u, "name": u, "email": u + "@on4g.org", "role": "admin" if u == "boss" else "user"}).encode()
+        b = json.dumps({"authenticated": bool(u), "username": u, "name": u, "email": u + "@onlte.com", "role": "admin" if u == "boss" else "user"}).encode()
         self.send_response(200); self.end_headers(); self.wfile.write(b)
 
     def log_message(self, *a): pass
@@ -110,9 +110,9 @@ try:
                 check(v["state"] == "running", f"{v['name']} 開好了，記憶體 {v['mem_used_mb']} MB {v['reason']}")
     check(not left, f"全部開好 {left or ''}")
     for name in ids:
-        got = ping(name + ".mc.on4g.org")
-        check(got == name, f"{name}.mc.on4g.org 連到 {got}")
-    check(ping("nobody.mc.on4g.org") is None, "沒有的網址連不到任何一台")
+        got = ping(name + ".mc.onlte.com")
+        check(got == name, f"{name}.mc.onlte.com 連到 {got}")
+    check(ping("nobody.mc.onlte.com") is None, "沒有的網址連不到任何一台")
     for name, i in ids.items():
         c, r = api("amy", f"/api/servers/{i}/command", {"line": "list"})
         check(c == 200 and "0" in r.get("output", ""), f"{name} 主控台回應：{r}")
@@ -122,13 +122,13 @@ try:
         time.sleep(2)
         if api("amy", f"/api/servers/{ids[first]}")[1]["state"] == "stopped":
             break
-    check(api("amy", f"/api/servers/{ids[first]}")[1]["state"] == "stopped" and ping(first + ".mc.on4g.org") is None, "關機後連不到")
-    check(ping(rest[0] + ".mc.on4g.org") == rest[0], "別台不受影響")
+    check(api("amy", f"/api/servers/{ids[first]}")[1]["state"] == "stopped" and ping(first + ".mc.onlte.com") is None, "關機後連不到")
+    check(ping(rest[0] + ".mc.onlte.com") == rest[0], "別台不受影響")
 finally:
     for i in locals().get("ids", {}).values():
         i and api("amy", f"/api/servers/{i}/delete", {"name": next(n for n, x in ids.items() if x == i)})
     left = [v for v in (api("amy", "/api/servers")[1].get("servers", []) if procs else [])]
-    check(not left and ping("newest.mc.on4g.org") is None, "刪除後網址失效")
+    check(not left and ping("newest.mc.onlte.com") is None, "刪除後網址失效")
     for p in reversed(procs):
         p.terminate(); p.wait(20)
     print("紀錄在", d)

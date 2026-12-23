@@ -22,7 +22,7 @@ import (
 	"on4g-mc/internal/store"
 )
 
-const origin = "https://mc.on4g.org"
+const origin = "https://mc.onlte.com"
 
 type fakeAPI struct {
 	mu    sync.Mutex
@@ -108,9 +108,9 @@ func setup(t *testing.T) *site {
 	s := &site{t: t, db: db, outbox: t.TempDir(), api: &fakeAPI{st: map[string]spec.Status{}, fail: map[string]error{}}}
 	s.h = New(Config{Origin: origin, Allow: []string{"192.168.8.1"}, Outbox: s.outbox, Recheck: 20 * time.Millisecond},
 		db, s.api, fakeSSO{
-			"amy":  {Username: "amy", Name: "Amy", Email: "amy@on4g.org"},
-			"bob":  {Username: "bob", Name: "Bob", Email: "bob@on4g.org\nBcc: x@evil.example"},
-			"boss": {Username: "boss", Name: "站長", Email: "boss@on4g.org", Admin: true},
+			"amy":  {Username: "amy", Name: "Amy", Email: "amy@onlte.com"},
+			"bob":  {Username: "bob", Name: "Bob", Email: "bob@onlte.com\nBcc: x@evil.example"},
+			"boss": {Username: "boss", Name: "站長", Email: "boss@onlte.com", Admin: true},
 		})
 	return s
 }
@@ -167,7 +167,7 @@ func (s *site) create(who, name string) string {
 
 func TestMe(t *testing.T) {
 	s := setup(t)
-	if m := s.ok("", "GET", "/api/me", ""); m["username"] != "" || m["login_url"] != "https://sso.on4g.org/?redirect=https%3A%2F%2Fmc.on4g.org%2F" {
+	if m := s.ok("", "GET", "/api/me", ""); m["username"] != "" || m["login_url"] != "https://sso.onlte.com/?redirect=https%3A%2F%2Fmc.onlte.com%2F" {
 		t.Errorf("%v", m)
 	}
 	if m := s.ok("amy", "GET", "/api/me", ""); m["username"] != "amy" || m["status"] != "none" || m["admin"] != false {
@@ -214,7 +214,7 @@ func TestCreate(t *testing.T) {
 		t.Error("建好要自動開機：", id, s.api.seen())
 	}
 	m := s.ok("amy", "GET", "/api/servers/"+id, "")
-	if m["address"] != "one.mc.on4g.org" || m["state"] != "installing" || m["owner"] != "amy" {
+	if m["address"] != "one.mc.onlte.com" || m["state"] != "installing" || m["owner"] != "amy" {
 		t.Errorf("%v", m)
 	}
 	if c, _ := s.call("amy", "POST", "/api/servers", body("one")); c != 409 {
@@ -371,7 +371,7 @@ func TestOrigin(t *testing.T) {
 		}
 	}
 	for _, p := range paths {
-		for _, o := range []string{"", "null", "https://evil.example", "https://mc.on4g.org.evil.example", "http://mc.on4g.org", "https://chat.on4g.org"} {
+		for _, o := range []string{"", "null", "https://evil.example", "https://mc.onlte.com.evil.example", "http://mc.onlte.com", "https://chat.onlte.com"} {
 			r := s.req("boss", "POST", p, `{"reason":"x"}`)
 			r.Header.Del("Origin")
 			if o != "" {
@@ -580,18 +580,18 @@ func TestMail(t *testing.T) {
 		}
 	}
 	s.ok("amy", "POST", "/api/apply", `{"want":"想玩 Create","people":3}`)
-	one("申請", "admin@on4g.org", "想玩 Create")
+	one("申請", "admin@onlte.com", "想玩 Create")
 	s.ok("boss", "POST", "/api/admin/users/amy/deny", `{"reason":"人太多"}`)
-	one("退回", "amy@on4g.org", "人太多")
+	one("退回", "amy@onlte.com", "人太多")
 	s.ok("amy", "POST", "/api/apply", `{"want":"x","people":3}`)
 	mails()
 	s.ok("boss", "POST", "/api/admin/users/amy/approve", quota)
-	one("核准", "amy@on4g.org", origin)
+	one("核准", "amy@onlte.com", origin)
 	s.ok("boss", "POST", "/api/admin/users/amy/suspend", `{"reason":"違規"}`)
-	one("停權", "amy@on4g.org", "違規")
+	one("停權", "amy@onlte.com", "違規")
 	s.approve("bob")
 	for _, m := range mails() {
-		if m.To != "admin@on4g.org" {
+		if m.To != "admin@onlte.com" {
 			t.Errorf("信箱有換行就不能寄：%q", m.To)
 		}
 	}

@@ -13,7 +13,7 @@ func TestWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(p)
-	if string(b) != `{"mappings":{"amy.mc.on4g.org":"10.231.0.10:25565"}}` {
+	if string(b) != `{"mappings":{"amy.mc.onlte.com":"10.231.0.10:25565"}}` {
 		t.Errorf("%s", b)
 	}
 	if err := Write(p, nil); err != nil {

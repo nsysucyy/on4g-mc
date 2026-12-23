@@ -1,4 +1,4 @@
-// Package web 是 mc.on4g.org 的網頁和 API。這裡沒有任何特權，要動伺服器都得請 mcagent。
+// Package web 是 mc.onlte.com 的網頁和 API。這裡沒有任何特權，要動伺服器都得請 mcagent。
 package web
 
 import (
@@ -27,7 +27,7 @@ import (
 var static embed.FS
 
 type Config struct {
-	Origin  string        // https://mc.on4g.org
+	Origin  string        // https://mc.onlte.com
 	Allow   []string      // 只收這些位址來的連線（路由器）
 	Outbox  string        // 要寄的信放這裡，由另一支程式寄
 	Recheck time.Duration // 主控台開著時，多久重查一次身分
@@ -251,5 +251,5 @@ func (s *Web) server(act bool, f serverHandler) http.HandlerFunc {
 }
 
 func (s *Web) loginURL() string {
-	return "https://sso.on4g.org/?redirect=" + url.QueryEscape(s.cfg.Origin+"/")
+	return "https://sso.onlte.com/?redirect=" + url.QueryEscape(s.cfg.Origin+"/")
 }
