@@ -18,7 +18,7 @@ const SKY = {
 };
 // 遊戲一天 24000 格（20 分鐘），0 是早上六點。每一段天色和多暗，中間慢慢變過去
 const DAY = [[0, 'dawn', .12], [1600, 'day', 0], [10600, 'day', 0], [12400, 'dawn', .18], [13900, 'night', 1], [22200, 'night', 1], [23300, 'dawn', .4], [24000, 'dawn', .12]];
-const LOOK = { running: 'day', asleep: 'night', stopped: 'night', stopping: 'dawn', installing: 'dawn', starting: 'dawn', error: 'red', suspended: 'fog', unknown: 'fog' };
+const LOOK = { running: 'day', asleep: 'night', stopped: 'night', stopping: 'dawn', restoring: 'dawn', installing: 'dawn', starting: 'dawn', error: 'red', suspended: 'fog', unknown: 'fog' };
 const T = {
   dirt: ['#7a5537', '#6e4b31', '#86613f'], stone: ['#6f787e', '#656e74', '#7a8389'], deep: [STONE, STONE, '#3b444a'],
   log: ['#5e4528', '#523b21', '#6b5031'], leaf: ['#4a7d2c', '#3f6e25', '#568c35'], plank: ['#b08650', '#a47a46', '#bc925b'],

@@ -185,6 +185,28 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByRole('button', { name: '複製狀態頁連結' }).click();
     check(await p.evaluate(() => navigator.clipboard.readText()) === `${base}/#/status/${name}`, size + '｜複製得到狀態頁連結');
     await open1.close();
+    // 世界備份：看得到清單、能馬上備份、還原要先確認
+    await p.getByRole('tab', { name: '備份' }).click();
+    const saves = p.locator('.saves li');
+    check(await saves.count() === 4 && /^今天 04:20/.test(await saves.first().innerText()), size + '｜看得到每天的備份');
+    await look(p, '27 備份');
+    await p.getByRole('button', { name: '現在備份' }).click();
+    await p.getByText('備份中').waitFor();
+    check(await saves.first().getByRole('button', { name: /^還原/ }).isDisabled(), size + '｜備份中不能還原');
+    await p.getByText('手動備份').waitFor({ timeout: 12000 });
+    const world = p.waitForEvent('download', { timeout: 15000 });
+    await p.getByRole('link', { name: '下載 昨天 04:20' }).click();
+    check(new RegExp(`^${name}-world-\\d{8}\\.zip$`).test((await world).suggestedFilename()), size + '｜下載世界的檔名');
+    await p.getByRole('button', { name: '還原 昨天 04:20' }).click();
+    const ask = p.getByRole('dialog');
+    await ask.getByText('正在玩的人會斷線').waitFor();
+    await look(p, '28 確認還原');
+    await ask.getByRole('button', { name: '還原' }).click();
+    await p.locator('.state', { hasText: '還原中' }).waitFor();
+    check(await p.getByRole('button', { name: '關機', exact: true }).count() === 0, size + '｜還原中不能關機');
+    await look(p, '29 還原中');
+    await p.getByText('還原前存的').waitFor({ timeout: 12000 });
+    await p.locator('.state', { hasText: '運作中' }).waitFor();
     await p.getByRole('button', { name: '打包整台' }).click();
     await p.getByText('打包中').waitFor();
     await look(p, '18 打包中');
@@ -192,6 +214,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByRole('link', { name: /下載（1.24 GB）/ }).click({ timeout: 12000 });
     check(new RegExp(`^${name}-\\d{8}\\.zip$`).test((await got).suggestedFilename()), size + '｜下載到的檔名');
     await look(p, '19 可以下載');
+    await p.getByRole('tab', { name: '設定' }).click();
     await p.getByLabel('知道網址的人').check();
     await p.getByLabel(/遊戲裡的管理者/).fill('');
     await p.getByRole('button', { name: '儲存' }).click();

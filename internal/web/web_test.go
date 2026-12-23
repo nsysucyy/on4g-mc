@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -94,8 +95,12 @@ func (f *fakeAPI) RemoveFile(ctx context.Context, id, path string) error {
 	return f.do(ctx, "unfile "+path, id)
 }
 func (f *fakeAPI) Bundle(ctx context.Context, id string) error { return f.do(ctx, "bundle", id) }
-func (f *fakeAPI) Download(ctx context.Context, id, method string, h http.Header) (*http.Response, error) {
-	if err := f.do(ctx, "download", id); err != nil {
+func (f *fakeAPI) Backup(ctx context.Context, id string) error { return f.do(ctx, "backup", id) }
+func (f *fakeAPI) Restore(ctx context.Context, id string, at int64) error {
+	return f.do(ctx, fmt.Sprint("restore ", at), id)
+}
+func (f *fakeAPI) Download(ctx context.Context, id string, at int64, method string, h http.Header) (*http.Response, error) {
+	if err := f.do(ctx, fmt.Sprint("download ", at), id); err != nil {
 		return nil, err
 	}
 	r := httptest.NewRequest(method, "/", nil)
@@ -938,6 +943,66 @@ func TestBundle(t *testing.T) {
 	s.api.mu.Unlock()
 	if b, _ := s.ok("amy", "GET", "/api/servers/"+id, "")["bundle"].(map[string]any); b["state"] != "ready" || b["size"] != 10.0 {
 		t.Error(b)
+	}
+}
+
+func TestBackups(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.approve("bob")
+	id := s.create("amy", "one")
+	path := "/api/servers/" + id
+	s.ok("amy", "POST", path+"/backup", `{}`)
+	s.ok("amy", "POST", path+"/restore", `{"at":1766433600}`)
+	w := httptest.NewRecorder()
+	s.h.ServeHTTP(w, s.req("amy", "GET", path+"/backup/1766433600", ""))
+	if w.Code != 200 || w.Body.String() != "0123456789" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), `attachment; filename="one-world-`) {
+		t.Error(w.Code, w.Header())
+	}
+	for _, want := range []string{"backup " + id, "restore 1766433600 " + id, "download 1766433600 " + id} {
+		if !slices.Contains(s.api.seen(), want) {
+			t.Error("少了 ", want, s.api.seen())
+		}
+	}
+	for _, c := range [][3]string{{"POST", "/backup", `{}`}, {"POST", "/restore", `{"at":5}`}, {"GET", "/backup/5", ""}} {
+		if code, _ := s.call("bob", c[0], path+c[1], c[2]); code != 404 {
+			t.Error("別人不能動：", c, code)
+		}
+		if code, _ := s.call("", c[0], path+c[1], c[2]); code != 401 {
+			t.Error("要登入：", c, code)
+		}
+	}
+	for _, p := range []string{"/backup/0", "/backup/-1", "/backup/x"} { // 0 是整台打包，不能從這裡拿
+		if code, _ := s.call("amy", "GET", path+p, ""); code != 404 {
+			t.Error(p, code)
+		}
+	}
+	s.api.mu.Lock()
+	s.api.st[id] = spec.Status{ID: id, State: "restoring", Backups: spec.Backups{Job: "restore", Percent: 40, List: []spec.Backup{{At: 5, Kind: "auto", Size: 9}}}}
+	s.api.mu.Unlock()
+	b, _ := s.ok("amy", "GET", path, "")["backups"].(map[string]any)
+	if l, _ := b["list"].([]any); b["job"] != "restore" || b["percent"] != 40.0 || len(l) != 1 {
+		t.Error(b)
+	}
+	did := map[string]int{}
+	l, err := s.db.AuditList(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range l {
+		did[x.Action]++
+	}
+	if did["backup"] != 1 || did["restore"] != 1 || did["download"] != 1 {
+		t.Error("每件事記一筆 ", did)
+	}
+	// 朋友只看得到正在還原，看不到有哪些備份
+	s.h.Sample(context.Background(), time.Now().Add(time.Hour))
+	s.ok("amy", "POST", path+"/public", `{"public":true}`)
+	if v := s.ok("", "GET", "/api/status/one", ""); v["state"] != "restoring" || v["backups"] != nil {
+		t.Error(v)
+	}
+	if got := wait(spec.Status{State: "restoring"}, true, "再加入"); got != "正在還原世界，幾分鐘後再加入" {
+		t.Error(got)
 	}
 }
 

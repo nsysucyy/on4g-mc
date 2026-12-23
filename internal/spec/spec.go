@@ -72,6 +72,7 @@ type Status struct {
 	ClockAt    int64    `json:"clock_at"` // 0 是不知道
 	ClockRuns  bool     `json:"clock_runs"`
 	Bundle     *Bundle  `json:"bundle"` // 打包下載；沒打包過是 null
+	Backups    Backups  `json:"backups"`
 }
 
 // File 是資料夾裡的一個東西。
@@ -90,6 +91,20 @@ type Bundle struct {
 	At      int64  `json:"at"`
 	Until   int64  `json:"until"` // 留到什麼時候
 	Error   string `json:"error"`
+}
+
+// Backups 是世界的備份。
+type Backups struct {
+	Job     string   `json:"job"` // 正在做的：backup、restore；空的是沒有
+	Percent int      `json:"percent"`
+	Error   string   `json:"error"` // 上次備份或還原失敗的原因
+	List    []Backup `json:"list"`  // 新的在前面
+}
+
+type Backup struct {
+	At   int64  `json:"at"`
+	Kind string `json:"kind"` // auto、manual、before（還原前自動存的）
+	Size int64  `json:"size"`
 }
 
 // Access 是誰可以進來。

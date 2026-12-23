@@ -29,8 +29,10 @@ type API interface {
 	PutFile(ctx context.Context, id, path string, in io.Reader) error
 	RemoveFile(ctx context.Context, id, path string) error
 	Bundle(ctx context.Context, id string) error // 開始打包就回來，進度看 Status.Bundle
-	// Download 拿打包好的檔案，h 是要一起帶過去的標頭（Range 等）。用完要關 Body。
-	Download(ctx context.Context, id, method string, h http.Header) (*http.Response, error)
+	Backup(ctx context.Context, id string) error // 備份世界；同上，進度看 Status.Backups
+	Restore(ctx context.Context, id string, at int64) error
+	// Download 拿打包好的檔案，at 有給的話是那個時間的世界備份。h 是要一起帶過去的標頭（Range 等）。用完要關 Body。
+	Download(ctx context.Context, id string, at int64, method string, h http.Header) (*http.Response, error)
 	SetAccess(ctx context.Context, id string, ac spec.Access) (live bool, err error) // live：已經生效，不用重開
 }
 
@@ -154,7 +156,18 @@ func (c *Client) Bundle(ctx context.Context, id string) error {
 	return c.call(ctx, "POST", one(id, "/bundle"), nil, nil)
 }
 
-func (c *Client) Download(ctx context.Context, id, method string, h http.Header) (*http.Response, error) {
+func (c *Client) Backup(ctx context.Context, id string) error {
+	return c.call(ctx, "POST", one(id, "/backup"), nil, nil)
+}
+
+func (c *Client) Restore(ctx context.Context, id string, at int64) error {
+	return c.call(ctx, "POST", one(id, "/restore"), map[string]int64{"at": at}, nil)
+}
+
+func (c *Client) Download(ctx context.Context, id string, at int64, method string, h http.Header) (*http.Response, error) {
+	if at != 0 {
+		return c.send(ctx, method, one(id, "/backup/"+strconv.FormatInt(at, 10)), nil, h)
+	}
 	return c.send(ctx, method, one(id, "/bundle"), nil, h)
 }
 

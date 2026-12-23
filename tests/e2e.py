@@ -135,6 +135,46 @@ def bundle(name, running):
         check("already" in r.lower(), f"{name} 打包完有恢復寫入：{r}")
 
 
+def backups(names):
+    """備份世界、在遊戲裡改掉、再還原：遊戲自己開回來，世界是備份時的樣子"""
+    import io, zipfile
+    p = {n: f"/api/servers/{ids[n]}" for n in names}
+    def get(n): return api("amy", p[n])[1]
+    def say(n, line): return api("amy", p[n] + "/command", {"line": line})[1].get("output", "")
+    def idle(n, sec=120):
+        t = time.time()
+        while get(n)["backups"]["job"] and time.time() - t < sec:
+            time.sleep(.5)
+        return get(n)["backups"]
+    for n in names:
+        say(n, "worldborder set 1234")
+        c, r = api("amy", p[n] + "/backup", {})
+        b = idle(n)
+        check(c == 200 and [x["kind"] for x in b["list"]] == ["manual"] and not b["error"], f"{n} 備份世界 {b}")
+        check("already" in say(n, "save-on").lower(), f"{n} 備份完有恢復寫入")
+        at = b["list"][0]["at"]
+        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:18113{p[n]}/backup/{at}", headers={"Cookie": "on4g_sso=amy"})) as r:
+            f = zipfile.ZipFile(io.BytesIO(r.read()))
+        check(f.testzip() is None and "world/level.dat" in f.namelist() and all(x.startswith("world/") for x in f.namelist()), f"{n} 下載的備份完整，只有世界，{len(f.namelist())} 個檔案")
+        say(n, "worldborder set 77")
+        check("77" in say(n, "worldborder get"), f"{n} 世界改掉了")
+    t = time.time()
+    for n in names:  # 一次只做一台，第二台要等
+        c, r = api("amy", p[n] + "/restore", {"at": get(n)["backups"]["list"][0]["at"]})
+        check(c == 200 and get(n)["state"] == "restoring", f"{n} 開始還原 {r}")
+        check(api("amy", p[n] + "/start", {})[0] == 409, f"{n} 還原中不能開機")
+        b = idle(n)
+        check([x["kind"] for x in b["list"]] == ["before", "manual"] and not b["error"], f"{n} 還原好了，原本的另存一份 {b}")
+    for n in names:
+        while get(n)["state"] != "running" and time.time() - t < 200:
+            time.sleep(1)
+        got = say(n, "worldborder get")
+        check("1234" in got, f"{n} 自己開回來，世界是備份時的樣子：{got}（{time.time() - t:.0f} 秒）")
+    log = "".join(subprocess.run(["docker", "logs", "--since", "10m", "mc-" + ids[n]], capture_output=True, text=True).stdout for n in names)
+    bad = [x for x in log.splitlines() if re.search(r"AccessDenied|Permission denied|Failed to (load|save)|corrupt", x)]
+    check(not bad, f"遊戲沒有抱怨讀寫不了 {bad[:3]}")
+
+
 def files(name):
     """管理員增減模組：重開後自己加的還在、從模組包刪掉的不會回來；主人自己不能動"""
     p = f"/api/admin/files/{ids[name]}"
@@ -173,6 +213,10 @@ def whitelist():
             left -= {v["name"] for v in api("amy", "/api/servers")[1]["servers"] if v["state"] == "running"}
             time.sleep(2)
         check(not left, f"重開好了 {left or ''}")
+        for n in names:
+            if n == "old" and not any(api("amy", f"/api/servers/{ids[n]}/command", {"line": "list"})[0] == 200 or time.sleep(1) for _ in range(5)):
+                print("      1.12.2 這次開機沒有開指令通道（遊戲自己的毛病，看 README），再重開一次")
+                restart([n])
 
     def listed(n): return api("amy", f"/api/servers/{ids[n]}/command", {"line": "whitelist list"})[1].get("output", "沒有回應")
     two = ["old", "newest"]
@@ -236,6 +280,7 @@ try:
         bundle("modrinth", True)
     else:
         bundle("mid", True)
+        backups(["old", "newest"])
     idle = [socket.create_connection(("127.0.0.1", 25570)) for _ in range(12)]  # 有人掃 port
     t = time.time()
     check(ping(name + ".mc.onlte.com") == name and time.time() - t < 2, f"旁邊有 12 個閒置連線，照樣馬上連到（{time.time() - t:.1f} 秒）")

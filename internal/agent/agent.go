@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"on4g-mc/internal/agentclient"
+	"on4g-mc/internal/bundle"
 	"on4g-mc/internal/dock"
 	"on4g-mc/internal/routes"
 	"on4g-mc/internal/spec"
@@ -71,6 +72,11 @@ type record struct {
 	Quiet     bool        `json:"quiet"`     // 打包中，遊戲暫停寫入硬碟
 	Answered  bool        `json:"answered"`  // 回答過「幾個人在玩」
 
+	Dirty       bool   `json:"dirty"`        // 上次備份以後開過，世界可能變了
+	NextBackup  int64  `json:"next_backup"`  // 下次自動備份的時間；0 是還沒備份過，馬上備份
+	BackupError string `json:"backup_error"` // 上次備份或還原失敗的原因
+	Restoring   int64  `json:"restoring"`    // 正在換成這個時間的備份；世界只有一半，不能開
+
 	rev int // 每次開關機加一，查狀態時用來發現「查到一半變了」
 }
 
@@ -106,8 +112,10 @@ type Agent struct {
 	busy   map[string]string // 正在建立、關機、重開或刪除的，值是要顯示的狀態
 	hold   map[string]bool   // busy 之中，關完還要再開的
 	use    map[string]usage
-	job    *job              // 正在打包的
+	job    *job              // 正在打包、備份或還原的
 	failed map[string]string // 上次打包失敗的原因
+
+	unzip func(ctx context.Context, src, dir string, uid int, progress func(int64)) error // bundle.Restore，測試時會換掉
 }
 
 func New(ctx context.Context, cfg Config, d Docker, k Disks) (*Agent, error) {
@@ -118,7 +126,7 @@ func New(ctx context.Context, cfg Config, d Docker, k Disks) (*Agent, error) {
 		cfg.Retry = 5 * time.Second
 	}
 	a := &Agent{cfg: cfg, d: d, k: k, boot: bootTime(), now: time.Now, recs: map[string]*record{},
-		busy: map[string]string{}, hold: map[string]bool{}, use: map[string]usage{}, failed: map[string]string{}}
+		busy: map[string]string{}, hold: map[string]bool{}, use: map[string]usage{}, failed: map[string]string{}, unzip: bundle.Restore}
 	b, err := os.ReadFile(a.file())
 	if err == nil {
 		err = json.Unmarshal(b, &a.recs)
@@ -138,6 +146,8 @@ func New(ctx context.Context, cfg Config, d Docker, k Disks) (*Agent, error) {
 		}
 		if _, err := k.Mount(id); err != nil {
 			log.Printf("%s 掛載失敗：%v", id, err) // 其他台照常
+		} else if r.Restoring != 0 {
+			a.finishRestore(ctx, id, r)
 		}
 	}
 	a.resume()
@@ -249,7 +259,7 @@ func (a *Agent) reserve(sv spec.Server) (*record, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &record{Server: sv, IP: ip, Drop: true}
+	r := &record{Server: sv, IP: ip, Drop: true, NextBackup: nextBackup(a.now()).Unix()}
 	a.recs[sv.ID] = r
 	if err := a.save(); err != nil {
 		delete(a.recs, sv.ID)
@@ -271,7 +281,7 @@ func (a *Agent) build(ctx context.Context, r *record) error {
 
 // clear 收掉容器、硬碟和紀錄。沒收乾淨就留著紀錄，之後可以再刪一次。
 func (a *Agent) clear(ctx context.Context, id string) error {
-	a.dropBundle(id)
+	a.dropFiles(id)
 	err := a.d.Remove(ctx, id)
 	if err == nil {
 		err = a.k.Trash(id)
@@ -355,6 +365,9 @@ func (a *Agent) start(ctx context.Context, r *record) error {
 	if err != nil || i.Running {
 		return err
 	}
+	if r.Restoring != 0 {
+		return spec.Say("世界還原到一半，先到「備份」再還原一次")
+	}
 	used, err := a.usedMB(ctx, a.slots(id))
 	if err != nil {
 		return err
@@ -382,7 +395,7 @@ func (a *Agent) start(ctx context.Context, r *record) error {
 		return err
 	}
 	r.Waking = r.Waking || r.Slept
-	r.Halted, r.Slept = false, false
+	r.Halted, r.Slept, r.Dirty = false, false, true
 	r.rev++
 	return a.save()
 }
@@ -506,14 +519,14 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 			a.mu.Unlock()
 			return st, false, false, nil
 		}
-		r, busy, use, b := *p, a.busy[id], a.use[id], a.bundleOf(id)
+		r, busy, use, b, bs := *p, a.busy[id], a.use[id], a.bundleOf(id), a.backupsOf(id, p)
 		a.mu.Unlock()
 
 		i, err := a.d.Inspect(ctx, id)
 		if err != nil {
 			return st, false, false, err
 		}
-		st = spec.Status{ID: id, Bundle: b, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
+		st = spec.Status{ID: id, Bundle: b, Backups: bs, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
 		if i.Running {
 			st.StartedAt, st.MemUsedMB, st.CPUPercent = i.StartedAt, use.MemMB, use.CPU
 			st.NetRx, st.NetTx = use.Rx, use.Tx
@@ -938,6 +951,7 @@ func (a *Agent) Run(ctx context.Context) {
 			return
 		case <-sample.C:
 			a.Sample(ctx)
+			a.backups()
 		case <-purge.C:
 			a.purgeBundles(time.Now())
 			if ids, err := a.k.Purge(time.Now()); err != nil || len(ids) > 0 {

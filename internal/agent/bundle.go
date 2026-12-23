@@ -21,12 +21,51 @@ const (
 	bundleFree = 5 // 打包後主機至少還要剩幾 GB
 )
 
-// job 是正在打包的那一台；一次只做一台，才不會拖慢其他人的遊戲。
+// job 是正在打包、備份或還原的那一台；一次只做一台，才不會拖慢其他人的遊戲。
 type job struct {
-	id          string
+	id, kind    string // kind：bundle、backup、restore
 	cancel      context.CancelFunc
 	done        chan struct{}
 	size, bytes atomic.Int64
+}
+
+func (j *job) percent() int {
+	if n := j.size.Load(); n > 0 {
+		return int(min(99, j.bytes.Load()*100/n))
+	}
+	return 0
+}
+
+// begin 在背景做 f，做完在鎖內呼叫 end。呼叫前要先拿 a.mu。
+func (a *Agent) begin(id, kind string, f func(ctx context.Context, j *job) error, end func(err error)) error {
+	if a.job != nil {
+		return spec.Say("主機正在備份或打包，幾分鐘後再試")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	j := &job{id: id, kind: kind, cancel: cancel, done: make(chan struct{})}
+	a.job = j
+	a.bg.Go(func() {
+		defer close(j.done)
+		defer cancel()
+		err := f(ctx, j)
+		if err != nil {
+			log.Printf("%s %s 失敗：%v", id, kind, err)
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.job = nil
+		end(err)
+	})
+	return nil
+}
+
+// said 是可以給使用者看的原因；不能給的就用 other。
+func said(err error, other string) string {
+	var ue spec.UserError
+	if errors.As(err, &ue) {
+		return ue.Error()
+	}
+	return other
 }
 
 func (a *Agent) zip(id string) string { return filepath.Join(a.cfg.Root, "bundle", id+".zip") }
@@ -39,51 +78,40 @@ func (a *Agent) Bundle(_ context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if a.job != nil {
-		if a.job.id == id {
-			return nil
-		}
-		return spec.Say("主機正在打包另一台，幾分鐘後再試")
+	if a.job != nil && a.job.id == id && a.job.kind == "bundle" {
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-	j := &job{id: id, cancel: cancel, done: make(chan struct{})}
-	a.job = j
-	delete(a.failed, id)
 	rev, sv := r.rev, r.Server
-	a.bg.Go(func() {
-		defer close(j.done)
-		defer cancel()
-		err := a.pack(ctx, j, r, rev, sv)
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		a.job = nil
+	err = a.begin(id, "bundle", func(ctx context.Context, j *job) error {
+		os.Remove(a.zip(id))
+		return a.archive(ctx, j, r, rev, a.zip(id), bundleFree, func(dir string) (string, []string, map[string]string, error) {
+			return sv.Name, nil, map[string]string{"怎麼開.txt": howto(sv)}, nil
+		})
+	}, func(err error) {
 		if err != nil {
-			log.Printf("%s 打包失敗：%v", id, err)
-			var ue spec.UserError
-			msg := "打包失敗，請再試一次"
-			if errors.As(err, &ue) {
-				msg = ue.Error()
-			}
-			a.failed[id] = msg
+			a.failed[id] = said(err, "打包失敗，請再試一次")
 		}
 	})
-	return nil
+	if err == nil {
+		delete(a.failed, id)
+	}
+	return err
 }
 
-func (a *Agent) pack(ctx context.Context, j *job, r *record, rev int, sv spec.Server) (err error) {
-	os.Remove(a.zip(j.id))
+// archive 把這台的檔案壓成 out，壓完主機至少要剩 spare GB。what 決定放進哪個資料夾、只收哪些、另外加什麼。
+func (a *Agent) archive(ctx context.Context, j *job, r *record, rev int, out string, spare int, what func(dir string) (prefix string, only []string, extra map[string]string, err error)) (err error) {
 	i, err := a.d.Inspect(ctx, j.id)
 	if err != nil {
 		return err
 	}
-	if i.Running { // 遊戲開著：先叫它停止寫入並存檔，打包完一定要恢復
+	if i.Running { // 遊戲開著：先叫它停止寫入並存檔，做完一定要恢復
 		if err := a.quiet(r, true); err != nil {
 			return err
 		}
 		defer a.wake(j.id, r)
 		for _, line := range []string{"save-off", "save-all flush"} {
 			if _, err := a.d.Command(ctx, j.id, line); err != nil {
-				return errors.Join(spec.Say("伺服器還沒開好，等它開好或關機後再打包"), err)
+				return errors.Join(spec.Say("這台現在收不到指令。剛開機的話等一下再試，不然先關機就可以做了"), err)
 			}
 		}
 	}
@@ -91,25 +119,32 @@ func (a *Agent) pack(ctx context.Context, j *job, r *record, rev int, sv spec.Se
 	if err != nil {
 		return err
 	}
-	size, err := bundle.Size(dir)
+	prefix, only, extra, err := what(dir)
 	if err != nil {
 		return err
 	}
-	if a.k.FreeGB() < int(size>>30)+1+bundleFree {
-		return spec.Say("主機硬碟空間不夠打包，請聯絡管理員")
-	}
-	j.size.Store(size)
-	if err := os.MkdirAll(filepath.Dir(a.zip(j.id)), 0o700); err != nil {
+	size, err := bundle.Size(dir, only...)
+	if err != nil {
 		return err
 	}
-	tmp := a.zip(j.id) + ".tmp"
+	if a.k.FreeGB() < int(size>>30)+1+spare {
+		return spec.Say("主機硬碟空間不夠，請聯絡管理員")
+	}
+	j.size.Store(size)
+	if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
+		return err
+	}
+	tmp := out + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp)
 	// 檔案邊打包邊長大也不能超過先前算的空間
-	err = bundle.Write(ctx, &capped{f, size + 1<<30}, dir, sv.Name, map[string]string{"怎麼開.txt": howto(sv)}, j.bytes.Store)
+	err = bundle.Write(ctx, &capped{f, size + 1<<30}, dir, prefix, only, extra, j.bytes.Store)
+	if err == nil {
+		err = f.Sync()
+	}
 	if e := f.Close(); err == nil {
 		err = e
 	}
@@ -119,9 +154,9 @@ func (a *Agent) pack(ctx context.Context, j *job, r *record, rev int, sv spec.Se
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.recs[j.id] != r || r.rev != rev {
-		return spec.Say("打包到一半伺服器開關機了，內容可能不完整，請再打包一次")
+		return spec.Say("做到一半伺服器開關機了，內容可能不完整，請再試一次")
 	}
-	return os.Rename(tmp, a.zip(j.id))
+	return os.Rename(tmp, out)
 }
 
 type capped struct {
@@ -167,12 +202,8 @@ func (a *Agent) wake(id string, r *record) {
 
 // bundleOf 是頁面要顯示的打包狀態。呼叫前要先拿 a.mu。
 func (a *Agent) bundleOf(id string) *spec.Bundle {
-	if j := a.job; j != nil && j.id == id {
-		b := &spec.Bundle{State: "packing"}
-		if n := j.size.Load(); n > 0 {
-			b.Percent = int(min(99, j.bytes.Load()*100/n))
-		}
-		return b
+	if j := a.job; j != nil && j.id == id && j.kind == "bundle" {
+		return &spec.Bundle{State: "packing", Percent: j.percent()}
 	}
 	if msg := a.failed[id]; msg != "" {
 		return &spec.Bundle{State: "error", Error: msg}
@@ -200,8 +231,8 @@ func (a *Agent) OpenBundle(id string) (*os.File, time.Time, error) {
 	return f, st.ModTime(), nil
 }
 
-// dropBundle 停下這台的打包並刪掉檔案。
-func (a *Agent) dropBundle(id string) {
+// dropFiles 停下這台的打包或備份，並刪掉做好的檔案。
+func (a *Agent) dropFiles(id string) {
 	a.mu.Lock()
 	j := a.job
 	a.mu.Unlock()
@@ -210,6 +241,7 @@ func (a *Agent) dropBundle(id string) {
 		<-j.done
 	}
 	os.Remove(a.zip(id))
+	os.RemoveAll(a.backupDir(id))
 	a.mu.Lock()
 	delete(a.failed, id)
 	a.mu.Unlock()
@@ -227,7 +259,8 @@ func (a *Agent) purgeBundles(now time.Time) {
 // resume 收拾上次打包到一半留下的東西。
 func (a *Agent) resume() {
 	l, _ := filepath.Glob(filepath.Join(a.cfg.Root, "bundle", "*.tmp"))
-	for _, p := range l {
+	m, _ := filepath.Glob(filepath.Join(a.cfg.Root, "backup", "*", "*.tmp"))
+	for _, p := range append(l, m...) {
 		os.Remove(p)
 	}
 	for id, r := range a.recs {

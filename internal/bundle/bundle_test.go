@@ -62,7 +62,7 @@ func TestWrite(t *testing.T) {
 	}
 	var b bytes.Buffer
 	var last int64
-	if err := Write(context.Background(), &b, dir, "one", map[string]string{"怎麼開.txt": "說明"}, func(n int64) { last = n }); err != nil {
+	if err := Write(context.Background(), &b, dir, "one", nil, map[string]string{"怎麼開.txt": "說明"}, func(n int64) { last = n }); err != nil {
 		t.Fatal(err)
 	}
 	m := read(t, b.Bytes())
@@ -104,7 +104,103 @@ func TestCancel(t *testing.T) {
 	put(t, dir, "f", "x")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := Write(ctx, io.Discard, dir, "one", nil, func(int64) {}); !errors.Is(err, context.Canceled) {
+	if err := Write(ctx, io.Discard, dir, "one", nil, nil, func(int64) {}); !errors.Is(err, context.Canceled) {
 		t.Error(err)
+	}
+}
+
+// 只收世界、還原回去要一模一樣；世界以外的東西不碰。
+func TestWorlds(t *testing.T) {
+	dir, out := t.TempDir(), t.TempDir()
+	put(t, out, "level.dat", "別的地方")
+	put(t, dir, "server.properties", "a=b")
+	put(t, dir, "world/level.dat", "世界")
+	put(t, dir, "world/region/r.0.0.mca", strings.Repeat("x", 50_000))
+	put(t, dir, "world/DIM-1/a\\b.txt", "怪名字")
+	put(t, dir, "mods/a.jar", "模組")
+	put(t, dir, "backup/world/level.dat", "太深了，不算")
+	put(t, dir, "level.dat", "不是資料夾")
+	os.MkdirAll(filepath.Join(dir, "world/empty"), 0o755)
+	os.Symlink(out, filepath.Join(dir, "a-link"))
+	os.MkdirAll(filepath.Join(dir, "fake/level.dat"), 0o755)
+
+	tops, err := Worlds(dir)
+	if err != nil || !slices.Equal(tops, []string{"world"}) {
+		t.Fatal(tops, err)
+	}
+	if n, err := Size(dir, tops...); err != nil || n != int64(50_000+len("世界")+len("怪名字")) {
+		t.Fatal(n, err)
+	}
+	src := filepath.Join(t.TempDir(), "w.zip")
+	f, _ := os.Create(src)
+	if err := Write(context.Background(), f, dir, "", tops, nil, func(int64) {}); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if n, err := Check(context.Background(), src); err != nil || n != int64(50_000+len("世界")+len("怪名字")) {
+		t.Fatal(n, err)
+	}
+
+	// 還原：現在的世界整個換掉，其他檔案不動
+	put(t, dir, "world/new.txt", "後來才有的")
+	put(t, dir, "world/level.dat", "壞掉的世界")
+	put(t, dir, "other/level.dat", "後來多出來的世界")
+	var last int64
+	if err := Restore(context.Background(), src, dir, -1, func(n int64) { last = n }); err != nil {
+		t.Fatal(err)
+	}
+	get := func(name string) string { b, _ := os.ReadFile(filepath.Join(dir, name)); return string(b) }
+	if get("world/level.dat") != "世界" || len(get("world/region/r.0.0.mca")) != 50_000 || get("world/DIM-1/a\\b.txt") != "怪名字" {
+		t.Error("內容不對")
+	}
+	if get("world/new.txt") != "" || get("other/level.dat") != "" {
+		t.Error("舊世界沒有清乾淨")
+	}
+	if get("mods/a.jar") != "模組" || get("server.properties") != "a=b" || get("level.dat") != "不是資料夾" {
+		t.Error("動到世界以外的東西")
+	}
+	if st, err := os.Stat(filepath.Join(dir, "world/empty")); err != nil || !st.IsDir() || last < 50_000 {
+		t.Error("少了空資料夾，或進度沒動 ", last)
+	}
+
+	// 使用者的程式把世界換成捷徑，也不能寫到外面
+	os.RemoveAll(filepath.Join(dir, "world"))
+	os.Symlink(out, filepath.Join(dir, "world"))
+	if err := Restore(context.Background(), src, dir, -1, func(int64) {}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "level.dat")); string(b) != "別的地方" || get("world/level.dat") != "世界" {
+		t.Error("寫到外面去了")
+	}
+
+	// 壞掉的備份要先發現，不能動到世界
+	b, _ := os.ReadFile(src)
+	i := bytes.Index(b, []byte("xxxxxxxx"))
+	b[i+100] = 'y'
+	os.WriteFile(src, b, 0o600)
+	if _, err := Check(context.Background(), src); err == nil {
+		t.Error("沒發現備份壞掉")
+	}
+}
+
+// 路徑跑到外面的壓縮檔不解。
+func TestRestoreStaysInside(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "in/world/level.dat", "原本")
+	src := filepath.Join(dir, "bad.zip")
+	f, _ := os.Create(src)
+	z := zip.NewWriter(f)
+	w, _ := z.Create("../out.txt")
+	w.Write([]byte("x"))
+	z.Close()
+	f.Close()
+	if Restore(context.Background(), src, filepath.Join(dir, "in"), -1, func(int64) {}) == nil {
+		t.Error("應該要拒絕")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out.txt")); err == nil {
+		t.Error("寫到外面去了")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "in/world/level.dat")); string(b) != "原本" {
+		t.Error("不能解的時候世界要還在")
 	}
 }

@@ -82,6 +82,8 @@ func wait(v spec.Status, ok bool, then string) string {
 			return fmt.Sprintf("正在開機，大約等 %d 秒%s", n, then)
 		}
 		return "快好了，等一下" + then
+	case "restoring":
+		return "正在還原世界，幾分鐘後" + then
 	case "stopping":
 		return "正在關機，等一下" + then
 	case "stopped":

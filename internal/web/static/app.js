@@ -74,7 +74,7 @@ function every(sec, f) {
 }
 
 // ---- 世界
-const NAMES = { installing: '安裝中', starting: '啟動中', running: '運作中', stopping: '關機中', stopped: '已關機', asleep: '休眠中', error: '出錯了', suspended: '停權中', unknown: '狀態不明' };
+const NAMES = { installing: '安裝中', starting: '啟動中', running: '運作中', stopping: '關機中', restoring: '還原中', stopped: '已關機', asleep: '休眠中', error: '出錯了', suspended: '停權中', unknown: '狀態不明' };
 const stateTag = s => h('span', { class: 'state', 'data-s': s }, h('i'), NAMES[s] || s);
 const up = v => ['installing', 'starting', 'running'].includes(v.state) || v.started_at > 0;
 
@@ -333,15 +333,15 @@ function serverPage(id) {
     try { for (const l of (await api(`/servers/${id}/command`, { line: text })).output.split('\n')) if (l.trim()) print(l, 'mine'); }
     catch (x) { print(x.message, 'err'); }
   } }, line, sendBtn);
-  const setBox = h('div', { hidden: true }), conBox = h('div', {}, con, say);
+  const setBox = h('div', { hidden: true }), saveBox = h('div', { hidden: true }), conBox = h('div', {}, con, say);
   const fileBox = me.admin && h('div', { hidden: true });
   let filesOpen;
-  const tabs = [['主控台', conBox], ['設定', setBox], fileBox && ['檔案', fileBox]].filter(Boolean).map(([text, box], i, all) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(!i), onclick: e => {
+  const tabs = [['主控台', conBox], ['備份', saveBox], ['設定', setBox], fileBox && ['檔案', fileBox]].filter(Boolean).map(([text, box], i, all) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(!i), onclick: e => {
     for (const b of e.target.parentNode.children) b.setAttribute('aria-selected', String(b === e.target));
     for (const [, x] of all) x.hidden = x !== box;
     if (box === fileBox && !filesOpen) { filesOpen = true; files(id, fileBox); }
   } }, text));
-  page.replaceChildren(h('div', { class: 'full on-stone' }, hero, h('div', { class: 'tabs', role: 'tablist' }, tabs), h('div', { class: 'deep' }, conBox, setBox, fileBox)));
+  page.replaceChildren(h('div', { class: 'full on-stone' }, hero, h('div', { class: 'tabs', role: 'tablist' }, tabs), h('div', { class: 'deep' }, conBox, saveBox, setBox, fileBox)));
 
   function print(text, cls) {
     const stick = con.scrollHeight - con.scrollTop - con.clientHeight < 40;
@@ -365,7 +365,8 @@ function serverPage(id) {
   const act = (name, text, cls) => h('button', { type: 'button', class: cls, onclick: e => busy(e.target, async () => { await api(`/servers/${id}/${name}`, {}); await load(); }) }, text);
   // 每一塊只在內容變了才換，不然每次更新都會搶走鍵盤焦點和選取的文字
   const slot = cls => { const e = h('div', { class: cls }); let key; return [e, (k, make) => { if (k !== key) { key = k; e.replaceChildren(...[make()].flat(9).filter(Boolean)); } }]; };
-  const [artBox, setArt] = slot(), [titleBox, setTitle] = slot(), [addrBox, setAddr] = slot(), [info, setInfo] = slot('info'), [acts, setActs] = slot(), [packBox, setPack] = slot('access');
+  const [artBox, setArt] = slot(), [titleBox, setTitle] = slot(), [addrBox, setAddr] = slot(), [info, setInfo] = slot('info'), [acts, setActs] = slot(), [backBox, setBack] = slot('access'), [packBox, setPack] = slot('stack');
+  saveBox.append(backBox, packBox);
   hero.append(artBox, h('div', { class: 'under' }, titleBox, addrBox, info, acts));
   let built = false;
   const load = async () => {
@@ -389,13 +390,27 @@ function serverPage(id) {
       v.state === 'installing' && h('p', { class: 'note' }, `${minutes(v)}。大型模組包第一次安裝可能要 10 分鐘以上，可以先離開這一頁。`),
       v.state === 'suspended' && h('p', { class: 'note' }, '帳號停權期間不能操作，資料還在。'),
       v.state === 'asleep' && h('p', { class: 'note' }, '20 分鐘沒人在線，先休眠把記憶體讓出來，世界已經存好。朋友在遊戲裡按加入就會自動叫醒；不想被叫醒就按關機。'),
+      v.state === 'restoring' && h('p', { class: 'note' }, '正在把世界換回備份的樣子，做完就能再開。'),
       countdown(v),
       why(v), up(v) && usage(v)]);
-    setActs(v.state + off, () => v.state !== 'suspended' && v.state !== 'unknown' && v.state !== 'stopping' && h('div', { class: 'row' },
+    setActs(v.state + off, () => v.state !== 'suspended' && !['unknown', 'stopping', 'restoring'].includes(v.state) && h('div', { class: 'row' },
         v.state === 'asleep' ? [act('start', '開機'), act('stop', '關機', 'quiet')] : off ? act('start', '開機') : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));
     line.disabled = sendBtn.disabled = v.state !== 'running';
-    const b = v.bundle, packIt = (text, cls) => h('button', { type: 'button', class: cls, disabled: v.state === 'suspended' || v.state === 'installing', onclick: e => busy(e.target, async () => { await api(`/servers/${id}/bundle`, {}); await load(); }) }, text);
-    setPack(JSON.stringify([b, v.state === 'suspended', v.state === 'installing']), () => [h('h2', {}, '打包下載'),
+    const s = v.backups, still = ['suspended', 'installing', 'unknown'].includes(v.state), wait = still || !!s.job || v.bundle?.state === 'packing';
+    const back = b => sure(`換回${dayTime(b.at).replace(/^\d/, ' $&')} 的世界`, (off ? '' : '伺服器會先關機，正在玩的人會斷線，換好再自己開回來。') + '這個時間以後蓋的東西都會不見。現在的世界會先另存一份，後悔了可以再換回來。',
+      () => api(`/servers/${id}/restore`, { at: b.at }).then(load, e => toast(e.message)), '還原');
+    setBack(JSON.stringify([s, wait, off, new Date().getDate()]), () => [h('h2', {}, '世界備份'),
+      h('p', { class: 'hint' }, '每天清晨 4:20 自動存一份，留最近 7 份；那天沒開過就不重複存。這裡只有世界，模組和設定不會動到。'),
+      s.error && h('p', { class: 'alert', role: 'alert' }, s.error),
+      s.job ? [meter(s.job === 'restore' ? '還原中' : '備份中', s.percent, 100, s.percent + '%', true), h('p', { class: 'note' }, '可以先離開，會自己做完。')]
+        : h('div', { class: 'row' }, h('button', { type: 'button', disabled: wait, onclick: e => busy(e.target, async () => { await api(`/servers/${id}/backup`, {}); await load(); }) }, '現在備份')),
+      s.list.length ? [h('ul', { class: 'saves' }, s.list.map(b => h('li', {}, h('div', {}, h('b', {}, dayTime(b.at)), h('span', { class: 'hint' }, `${SAVED[b.kind] || ''}，${size(b.size)}`)),
+        h('div', { class: 'row' }, h('button', { type: 'button', class: 'quiet', disabled: wait, 'aria-label': `還原 ${dayTime(b.at)}`, onclick: () => back(b) }, '還原'),
+          h('a', { class: 'btn quiet', href: `/api/servers/${id}/backup/${b.at}`, download: '', 'aria-label': `下載 ${dayTime(b.at)}` }, '下載'))))),
+        h('p', { class: 'hint' }, '備份跟伺服器放在同一台主機。很重要的世界，偶爾下載一份留在自己這邊最保險。')]
+        : h('p', { class: 'note' }, '還沒有備份。')]);
+    const b = v.bundle, packIt = (text, cls) => h('button', { type: 'button', class: cls, disabled: still || !!s.job, onclick: e => busy(e.target, async () => { await api(`/servers/${id}/bundle`, {}); await load(); }) }, text);
+    setPack(JSON.stringify([b, still, s.job]), () => [h('h2', {}, '整台打包'),
       h('p', { class: 'hint' }, '整台伺服器壓成一個 zip，世界、模組、設定都在裡面。開著也能打包，不會中斷遊戲。'),
       !b ? h('div', { class: 'row' }, packIt('打包整台'))
         : b.state === 'packing' ? [meter('打包中', b.percent, 100, b.percent + '%', true), h('p', { class: 'note' }, '可以先離開，好了再回來下載。')]
@@ -414,7 +429,7 @@ function serverPage(id) {
         catch (x) { pub.checked = !pub.checked; toast(x.message); }
         pub.disabled = false;
       } });
-      setBox.prepend(packBox, h('div', { class: 'access' }, h('div', { class: 'agree' }, pub, h('label', { for: 'public' }, '公開狀態頁，不用登入就能看'))));
+      setBox.prepend(h('div', { class: 'access' }, h('div', { class: 'agree' }, pub, h('label', { for: 'public' }, '公開狀態頁，不用登入就能看'))));
       const [box, value] = accessFields(v), err = h('p', { class: 'alert', role: 'alert', hidden: true });
       setBox.prepend(h('form', { class: 'access', noValidate: true, onsubmit: e => {
         e.preventDefault();
@@ -449,6 +464,9 @@ function bars(title, rows, most, top, say, ends, under) {
     h('details', {}, h('summary', {}, '看數字'), h('div', { class: 'lines' }, rows.toReversed().map(r => h('div', {}, say(r))))));
 }
 
+const SAVED = { auto: '自動備份', manual: '手動備份', before: '還原前存的' };
+// dayTime：今天 04:20、昨天 04:20、12/21 04:20
+const dayTime = t => { const d = new Date(t * 1000), n = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t * 1000).setHours(0, 0, 0, 0)) / 864e5); return (n === 0 ? '今天' : n === 1 ? '昨天' : `${d.getMonth() + 1}/${d.getDate()}`) + ` ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const size = n => n >= 1e9 ? (n / 1e9).toFixed(n >= 1e10 ? 1 : 2) + ' GB' : n >= 1e6 ? Math.round(n / 1e6) + ' MB' : n ? '不到 1 MB' : '0 MB';
 const ago = t => { const m = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60)); return m >= 2880 ? Math.floor(m / 1440) + ' 天' : m >= 60 ? Math.floor(m / 60) + ' 小時' : m ? m + ' 分鐘' : '剛開'; };
 
@@ -466,7 +484,7 @@ function statusPage(name) {
     }
     if (mine !== token) return;
     document.title = v.name + '｜onlte 開服';
-    soon = ['asleep', 'starting', 'stopping'].includes(v.state) || v.sleep_at > 0 && until(v.sleep_at) < 10;
+    soon = ['asleep', 'starting', 'stopping', 'restoring'].includes(v.state) || v.sleep_at > 0 && until(v.sleep_at) < 10;
     const on = v.state === 'running', hour = t => new Date((t + 28800) * 1000).getUTCHours() + ' 點', day = t => new Date(t * 1000).toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric', timeZone: 'Asia/Taipei' });
     const hours = v.hours.map(x => ({ ...x, value: x.up ? x.online : 0, off: x.known && !x.up })), days = v.days.map(x => ({ ...x, value: x.minutes, off: x.known && !x.minutes }));
     const most = Math.max(4, ...hours.map(x => x.value));
@@ -477,7 +495,7 @@ function statusPage(name) {
       h('div', { class: 'world full on-stone' }, land(v.name, v.state, v.started_at, v), clock(v), h('div', { class: 'under' },
         h('div', { class: 'title' }, h('h1', {}, v.name), stateTag(v.state)), address(v),
         h('p', { class: 'now' }, on && v.max ? [h('b', {}, v.online ? `${v.online} 個人在玩` : '現在沒有人在玩'), h('span', { class: 'note' }, `上限 ${v.max} 人`)]
-          : on ? h('span', { class: 'note' }, '正在問有幾個人在玩') : h('span', { class: 'note' }, { stopped: '主人還沒開機。', asleep: '20 分鐘沒人在線，先休眠了。在遊戲裡按加入就會叫醒它，等開好再加入一次。', unknown: '暫時不知道有沒有開，等一下會自動更新。', error: '伺服器出了問題，主人看得到原因。' }[v.state] || '正在準備，等一下就能進去。')), countdown(v))),
+          : on ? h('span', { class: 'note' }, '正在問有幾個人在玩') : h('span', { class: 'note' }, { stopped: '主人還沒開機。', asleep: '20 分鐘沒人在線，先休眠了。在遊戲裡按加入就會叫醒它，等開好再加入一次。', unknown: '暫時不知道有沒有開，等一下會自動更新。', error: '伺服器出了問題，主人看得到原因。', restoring: '正在把世界換回備份的樣子，做完就能再開。' }[v.state] || '正在準備，等一下就能進去。')), countdown(v))),
       h('dl', { class: 'facts' }, on && row('開了多久', ago(v.started_at)), row('遊戲版本', v.version), row('類型', KIND[v.kind]),
         v.pack && row('模組包', /^https:/.test(v.pack) ? h('a', { href: v.pack, target: '_blank', rel: 'noopener' }, v.pack.split('/')[v.pack.includes('curseforge') ? 5 : 4]) : v.pack),
         row('誰可以進來', v.open ? '知道網址的人都可以' : '名單上的人，想加入要找主人')));
@@ -539,7 +557,7 @@ async function files(id, box, dir = 'mods', said = '') {
   } });
   const row = f => f.dir ? h('div', {}, h('button', { type: 'button', class: 'plain', onclick: () => open(at(f.name)) }, f.name), h('span', { class: 'hint' }, '資料夾'))
     : h('div', {}, h('span', {}, f.name), h('span', { class: 'row' }, h('span', { class: 'hint' }, f.size < 1e6 ? Math.ceil(f.size / 1000) + ' KB' : size(f.size)),
-      h('button', { type: 'button', class: 'quiet', 'aria-label': '刪除 ' + f.name, onclick: e => sure(`刪除 ${f.name}`, '刪掉就救不回來，要先留一份的話到「設定」打包下載。', () => busy(e.target, async () => {
+      h('button', { type: 'button', class: 'quiet', 'aria-label': '刪除 ' + f.name, onclick: e => sure(`刪除 ${f.name}`, '刪掉就救不回來，要先留一份的話到「備份」打包整台。', () => busy(e.target, async () => {
         await api(`/admin/files/${id}/delete`, { path: at(f.name) });
         await files(id, box, dir, `刪除了 ${f.name}。重開伺服器才會生效。`);
       })) }, '刪除')));
@@ -550,15 +568,15 @@ async function files(id, box, dir = 'mods', said = '') {
     list.length ? h('div', { class: 'lines' }, list.map(row)) : h('p', {}, '這裡是空的。'),
     h('p', { class: 'hint' }, '只有管理員看得到這一頁。一個檔案最多 100 MB。')));
 }
-function sure(title, text, yes) {
+function sure(title, text, yes, label = '刪除') {
   const d = h('dialog', { onclose: () => d.remove() }, h('div', { class: 'stack' }, h('h2', { class: 'name' }, title), h('p', {}, text),
-    h('div', { class: 'row' }, h('button', { type: 'button', class: 'danger', onclick: () => { d.close(); yes(); } }, '刪除'), h('button', { type: 'button', class: 'quiet', onclick: () => d.close() }, '先不要'))));
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'danger', onclick: () => { d.close(); yes(); } }, label), h('button', { type: 'button', class: 'quiet', onclick: () => d.close() }, '先不要'))));
   document.body.append(d);
   d.showModal();
 }
 
 // ---- 管理
-const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
+const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };

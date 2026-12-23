@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/user"
 	"strconv"
+	"time"
 
 	"on4g-mc/internal/agentclient"
 	"on4g-mc/internal/spec"
@@ -131,8 +132,7 @@ func Handler(a *Agent) http.Handler {
 	each("POST /v1/servers/{id}/bundle", func(w http.ResponseWriter, r *http.Request, id string) {
 		reply(w, ok, a.Bundle(r.Context(), id))
 	})
-	each("GET /v1/servers/{id}/bundle", func(w http.ResponseWriter, r *http.Request, id string) {
-		f, at, err := a.OpenBundle(id)
+	send := func(w http.ResponseWriter, r *http.Request, f *os.File, at time.Time, err error) {
 		if err != nil {
 			reply(w, nil, err)
 			return
@@ -140,6 +140,26 @@ func Handler(a *Agent) http.Handler {
 		defer f.Close()
 		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, at.UnixNano()))
 		http.ServeContent(w, r, "server.zip", at, &file{f, r.Context()})
+	}
+	each("GET /v1/servers/{id}/bundle", func(w http.ResponseWriter, r *http.Request, id string) {
+		f, at, err := a.OpenBundle(id)
+		send(w, r, f, at, err)
+	})
+	each("POST /v1/servers/{id}/backup", func(w http.ResponseWriter, r *http.Request, id string) {
+		reply(w, ok, a.Backup(r.Context(), id))
+	})
+	each("GET /v1/servers/{id}/backup/{at}", func(w http.ResponseWriter, r *http.Request, id string) {
+		n, _ := strconv.ParseInt(r.PathValue("at"), 10, 64)
+		f, at, err := a.OpenBackup(id, n)
+		send(w, r, f, at, err)
+	})
+	each("POST /v1/servers/{id}/restore", func(w http.ResponseWriter, r *http.Request, id string) {
+		var in struct{ At int64 }
+		err := decode(r, &in)
+		if err == nil {
+			err = a.Restore(r.Context(), id, in.At)
+		}
+		reply(w, ok, err)
 	})
 	each("GET /v1/servers/{id}/files", func(w http.ResponseWriter, r *http.Request, id string) {
 		l, err := a.Files(id, r.FormValue("path"))

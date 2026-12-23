@@ -35,6 +35,9 @@ type box struct {
 	empty   time.Time // 從什麼時候開始沒人
 	clock   int
 	files   map[string]int64
+	backups spec.Backups
+	since   time.Time // 備份或還原從什麼時候開始
+	was     string    // 還原前的狀態
 }
 
 type fake struct {
@@ -58,7 +61,16 @@ func (f *fake) with(id string, g func(*box) error) error {
 func (f *fake) Create(_ context.Context, sv spec.Server) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.m[sv.ID] = &box{sv: sv, state: "stopped"}
+	b := &box{sv: sv, state: "stopped"}
+	b.backups.List = []spec.Backup{}
+	f.m[sv.ID] = b
+	if strings.HasPrefix(sv.Name, "create") {
+		n := time.Now()
+		for i := range 4 {
+			at := time.Date(n.Year(), n.Month(), n.Day()-i, 4, 20, 0, 0, time.Local)
+			b.backups.List = append(b.backups.List, spec.Backup{At: at.Unix(), Kind: "auto", Size: 82_000_000 - int64(i)*3_000_000})
+		}
+	}
 	if strings.HasPrefix(sv.Name, "create") { // 假的歷史，看圖用
 		for i := range 20 * 24 * 12 {
 			at := time.Now().Add(-time.Duration(i+1) * 5 * time.Minute)
@@ -132,7 +144,19 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 				b.state = "error"
 			}
 		}
-		st := spec.Status{ID: id, State: b.state, Asleep: b.slept && b.state == "stopped", LastLines: []string{}}
+		if b.backups.Job != "" { // 示範用：假裝做 3 秒
+			n := time.Since(b.since)
+			b.backups.Percent = int(n.Seconds() * 33)
+			if n > 3*time.Second {
+				kind := "manual"
+				if b.backups.Job == "restore" {
+					kind = "before"
+				}
+				b.backups.List = append([]spec.Backup{{At: b.since.Unix(), Kind: kind, Size: 84_000_000}}, b.backups.List...)
+				b.state, b.backups.Job, b.backups.Percent = b.was, "", 0
+			}
+		}
+		st := spec.Status{ID: id, State: b.state, Backups: b.backups, Asleep: b.slept && b.state == "stopped", LastLines: []string{}}
 		switch b.state {
 		case "running":
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = b.sv.MemMB*68/100, 38+float64(time.Now().Unix()%7), b.started.Unix()
@@ -247,7 +271,21 @@ func (f *fake) Bundle(_ context.Context, id string) error {
 	return f.with(id, func(b *box) error { b.packed = time.Now(); return nil })
 }
 
-func (f *fake) Download(_ context.Context, id, method string, h http.Header) (*http.Response, error) {
+func (f *fake) job(id, name string) error {
+	return f.with(id, func(b *box) error {
+		b.backups.Job, b.since, b.was = name, time.Now(), b.state
+		if name == "restore" {
+			b.state = "restoring"
+		}
+		return nil
+	})
+}
+func (f *fake) Backup(_ context.Context, id string) error { return f.job(id, "backup") }
+func (f *fake) Restore(_ context.Context, id string, _ int64) error {
+	return f.job(id, "restore")
+}
+
+func (f *fake) Download(_ context.Context, id string, _ int64, method string, h http.Header) (*http.Response, error) {
 	r := httptest.NewRequest(method, "/", nil)
 	r.Header = h
 	w := httptest.NewRecorder()
