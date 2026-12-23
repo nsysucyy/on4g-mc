@@ -2,6 +2,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -14,7 +15,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,9 +66,17 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 		panic(err)
 	}
 	tag := etag(files)
-	serve := http.FileServerFS(files)
+	serve, pages := http.FileServerFS(files), versioned(files, strings.Trim(tag, `"`))
 	s.mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Etag", tag)
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if name == "" {
+			name = "index.html"
+		}
+		if b, ok := pages[name]; ok {
+			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
+			return
+		}
 		serve.ServeHTTP(w, r)
 	})
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
@@ -96,6 +107,22 @@ func etag(files fs.FS) string {
 		return nil
 	})
 	return fmt.Sprintf(`"%x"`, h.Sum(nil)[:8])
+}
+
+var assetRef = regexp.MustCompile(`((?:src="|href="|url\(|from ')(?:\./)?[a-z]+\.(?:js|css|svg|woff2))(["')])`)
+
+// versioned 把 html、css、js 裡引用的檔案都加上 ?v=版本。
+// Cloudflare 會叫瀏覽器把這些檔案留 4 小時，網址變了才會馬上換新。
+func versioned(files fs.FS, tag string) map[string][]byte {
+	out := map[string][]byte{}
+	for _, name := range []string{"index.html", "style.css", "app.js"} {
+		b, err := fs.ReadFile(files, name)
+		if err != nil {
+			panic(err)
+		}
+		out[name] = assetRef.ReplaceAll(b, []byte("${1}?v="+tag+"${2}"))
+	}
+	return out
 }
 
 func (s *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {

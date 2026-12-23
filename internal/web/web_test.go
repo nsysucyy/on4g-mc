@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -707,4 +708,39 @@ func TestOnlyPackOrVanilla(t *testing.T) {
 		}
 	}
 	s.create("amy", "one")
+}
+
+// Cloudflare 會叫瀏覽器把 js、css 留 4 小時，所以網址要帶版本，改版才會馬上換新。
+func TestAssetsHaveVersion(t *testing.T) {
+	s := setup(t)
+	get := func(path string) (string, http.Header) {
+		w := httptest.NewRecorder()
+		s.h.ServeHTTP(w, s.req("", "GET", path, ""))
+		if w.Code != 200 {
+			t.Fatal(path, w.Code)
+		}
+		return w.Body.String(), w.Header()
+	}
+	html, h := get("/")
+	v := "?v=" + strings.Trim(h.Get("Etag"), `"`)
+	if h.Get("Cache-Control") != "no-cache" || !strings.HasPrefix(h.Get("Content-Type"), "text/html") {
+		t.Error(h)
+	}
+	ref := regexp.MustCompile(`(?:src="|href="|url\(|from ')(?:\./)?([a-z]+\.(?:js|css|svg|woff2))([^"')]*)`)
+	js, h1 := get("/app.js" + v)
+	css, h2 := get("/style.css" + v)
+	if !strings.HasPrefix(h1.Get("Content-Type"), "text/javascript") || !strings.HasPrefix(h2.Get("Content-Type"), "text/css") {
+		t.Error(h1, h2)
+	}
+	n := 0
+	for _, m := range ref.FindAllStringSubmatch(html+js+css, -1) {
+		n++
+		if m[2] != v {
+			t.Errorf("%s 沒有帶版本", m[0])
+		}
+		get("/" + m[1] + m[2])
+	}
+	if n != 7 {
+		t.Errorf("應該有 7 個引用，找到 %d", n)
+	}
 }
