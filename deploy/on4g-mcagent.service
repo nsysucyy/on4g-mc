@@ -17,7 +17,10 @@ RestartSec=5
 UMask=0027
 # 掛載要讓 Docker 看得到，所以不能用 ProtectSystem 之類會另開掛載空間的選項
 NoNewPrivileges=yes
-RestrictAddressFamilies=AF_UNIX
+# 要連遊戲問人數、連分流器做五分鐘測試；其他地方都不准連
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 10.231.0.0/24
 MemoryMax=512M
 
 [Install]

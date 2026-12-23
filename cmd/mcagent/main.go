@@ -41,6 +41,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// 服務設定擋住網路的話，問人數、連線測試、休眠都會默默不動，不如直接不啟動
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		log.Fatal("不能開網路連線，檢查服務檔的 RestrictAddressFamilies：", err)
+	}
+	syscall.Close(fd)
+
 	root := env("MC_ROOT", "/var/lib/on4g-mc/agent")
 	pool, _ := strconv.Atoi(os.Getenv("MC_POOL_MB"))
 	reserve, err := strconv.Atoi(env("MC_RESERVE_GB", "20"))
