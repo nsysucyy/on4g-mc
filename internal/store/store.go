@@ -190,7 +190,11 @@ func (s *Store) Used(username string) (q Quota, err error) {
 	return
 }
 
-func (s *Store) CreateServer(sv spec.Server) error {
+// CreateServer 檢查額度後記下來。管理員用 CreateServerAny，不看額度。
+func (s *Store) CreateServer(sv spec.Server) error    { return s.create(sv, true) }
+func (s *Store) CreateServerAny(sv spec.Server) error { return s.create(sv, false) }
+
+func (s *Store) create(sv spec.Server, limited bool) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -208,8 +212,8 @@ func (s *Store) CreateServer(sv spec.Server) error {
 		return err
 	}
 	const eps = 1e-9 // 0.1 這類小數加起來會有誤差
-	if used.Servers+1 > u.Quota.Servers || used.MemMB+sv.MemMB > u.Quota.MemMB ||
-		used.DiskGB+sv.DiskGB > u.Quota.DiskGB || used.CPU+sv.CPU > u.Quota.CPU+eps {
+	if limited && (used.Servers+1 > u.Quota.Servers || used.MemMB+sv.MemMB > u.Quota.MemMB ||
+		used.DiskGB+sv.DiskGB > u.Quota.DiskGB || used.CPU+sv.CPU > u.Quota.CPU+eps) {
 		return ErrQuota
 	}
 	var taken int

@@ -163,7 +163,7 @@ func (s *site) approve(who string) {
 }
 
 func body(name string) string {
-	return `{"name":"` + name + `","kind":"forge","version":"1.20.1","pack":"","mem_mb":4096,"disk_gb":10,"cpu":2,"players":["Amy_1"],"eula":true}`
+	return `{"name":"` + name + `","kind":"vanilla","version":"1.20.1","pack":"","mem_mb":4096,"disk_gb":10,"cpu":2,"players":["Amy_1"],"eula":true}`
 }
 
 func (s *site) create(who, name string) string {
@@ -180,7 +180,7 @@ func TestMe(t *testing.T) {
 		t.Errorf("%v", m)
 	}
 	m := s.ok("boss", "GET", "/api/me", "")
-	if m["admin"] != true || m["status"] != "approved" || m["quota"].(map[string]any)["mem_mb"] != 6144.0 {
+	if m["admin"] != true || m["status"] != "approved" || m["quota"].(map[string]any)["mem_mb"] != 8192.0 {
 		t.Errorf("管理員不用申請：%v", m)
 	}
 }
@@ -671,4 +671,40 @@ func TestConsoleShutdown(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("沒斷")
 	}
+}
+
+// 額度是管理員給別人的；管理員自己開幾台都行，只受主機大小限制。
+func TestAdminHasNoQuota(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	for _, n := range []string{"one", "two", "three"} {
+		s.create("boss", n)
+	}
+	s.create("amy", "amy-one")
+	s.create("amy", "amy-two")
+	if c, _ := s.call("amy", "POST", "/api/servers", body("amy-three")); c != 409 {
+		t.Error("一般使用者還是照額度：", c)
+	}
+	if c, m := s.call("boss", "POST", "/api/servers", strings.Replace(body("huge"), `"cpu":2`, `"cpu":99`, 1)); c != 400 {
+		t.Error("一台最多 8 核：", c, m)
+	}
+	m := s.ok("boss", "GET", "/api/servers", "")
+	if m["pool_mb"] == nil || m["disk_free_gb"] == nil {
+		t.Error("管理員的開服頁要知道主機多大：", m)
+	}
+	if m := s.ok("amy", "GET", "/api/servers", ""); m["pool_mb"] != nil {
+		t.Error("一般使用者不用知道")
+	}
+}
+
+// 只收模組包連結和原版。
+func TestOnlyPackOrVanilla(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	for _, k := range []string{"forge", "neoforge", "fabric"} {
+		if c, m := s.call("amy", "POST", "/api/servers", strings.Replace(body("one"), "vanilla", k, 1)); c != 400 || !strings.Contains(m["error"].(string), "連結") {
+			t.Error(k, c, m)
+		}
+	}
+	s.create("amy", "one")
 }

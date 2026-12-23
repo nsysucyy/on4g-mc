@@ -52,7 +52,9 @@ type Web struct {
 }
 
 // DefaultQuota 是核准時預填的額度。
-var DefaultQuota = store.Quota{Servers: 1, MemMB: 6144, DiskGB: 15, CPU: 2}
+var DefaultQuota = store.Quota{Servers: 1, MemMB: 8192, DiskGB: 15, CPU: 2}
+
+const maxCPU = 8 // 管理員不看額度，但一台最多用這麼多核，不然會拖慢整台主機
 
 func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 	s := &Web{cfg: cfg, db: db, api: api, sso: who, mux: http.NewServeMux(), undo: map[string]bool{}}

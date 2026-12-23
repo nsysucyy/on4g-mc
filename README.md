@@ -1,6 +1,8 @@
 # on4g-mc：自助開 Minecraft 模組伺服器
 
-`mc.onlte.com`。用 onlte SSO 登入、申請、管理員核准後，選模組包就能開一台自己的伺服器，每台有自己的網址 `<名字>.mc.onlte.com`。
+`mc.onlte.com`。用 onlte SSO 登入、申請、管理員核准後，貼模組包連結（Modrinth、CurseForge）或選原版，就能開自己的伺服器，每台有自己的網址 `<名字>.mc.onlte.com`。
+
+能開幾台、多大由管理員決定：核准時給額度，之後在 `/#/admin` 點使用者調整（預設 1 台、8 GB）。管理員自己沒有額度，只受主機大小限制。
 
 設計和計畫在 on4g-infra 的 `docs/superpowers/`。目前是第一階段；檔案上傳、備份、自動休眠（第二階段）和腳本排程（第三階段）還沒做。
 
@@ -39,7 +41,7 @@
 | `node tests/ui.js 手機`、`node tests/ui.js 電腦` | 畫面（自己開示範站，不用 Docker） | 有 Playwright 的地方 |
 | `go test -tags live ./internal/dock ./internal/disk` | 真的容器和硬碟上限 | 測試機，root |
 | `python3 tests/e2e.py` | 從申請到三台同時連線 | 測試機，root |
-| `python3 tests/e2e.py packs` | 真的模組包：Modrinth、CurseForge（All the Mods 9）、NeoForge，約 9 分鐘、要 11 GB 記憶體 | 測試機，root |
+| `python3 tests/e2e.py packs` | 真的模組包：Modrinth、CurseForge（All the Mods 9），約 9 分鐘、要 11 GB 記憶體 | 測試機，root |
 | `tests/isolation.sh` | 容器碰不到不該碰的 | 測試機和 NUC，root |
 
 Claude 雲端容器要先跑 `tests/cloud-image.sh java8 java17 java21 java25`（只有那裡需要）。

@@ -2,7 +2,7 @@
 """全程實測：假的 SSO＋真的 mcweb、mcagent、mc-router、Docker。
 從網頁 API 申請、核准、同時開三台，再像遊戲一樣用不同網址查狀態。
 在測試機用 root 跑（正式主機不要跑），要先跑過 deploy/install.sh。約 3～6 分鐘。
-加參數 packs 改測模組包（Modrinth、CurseForge、NeoForge），要下載比較久。
+加參數 packs 改測模組包（Modrinth、CurseForge），要下載比較久。
 """
 import http.server, json, os, pathlib, re, shlex, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
@@ -10,10 +10,10 @@ BIN, O = pathlib.Path(__file__).parent.parent / "bin", "/opt/on4g-mc"
 if subprocess.run(["systemctl", "is-active", "-q", "on4g-mcagent"]).returncode == 0:
     sys.exit("這台有正式服務在跑，不能測")
 PACKS = sys.argv[1:] == ["packs"]  # 模組包另外測，下載比較久
-SERVERS = [("fab-one", "fabric", "1.20.1", ""), ("old-forge", "forge", "1.12.2", ""), ("newest", "vanilla", "26.4.1", "")] if not PACKS else [
-    ("neo", "neoforge", "1.21.1", ""), ("modrinth", "modrinth", "1.20.1", "https://modrinth.com/modpack/adrenaserver"),
+SERVERS = [("mid", "vanilla", "1.20.1", ""), ("old", "vanilla", "1.12.2", ""), ("newest", "vanilla", "26.4.1", "")] if not PACKS else [
+    ("modrinth", "modrinth", "1.20.1", "https://modrinth.com/modpack/adrenaserver"),
     ("curse", "curseforge", "1.20.1", "https://www.curseforge.com/minecraft/modpacks/all-the-mods-9")]
-MEM = {"neo": 2048, "curse": 6144}
+MEM = {"curse": 6144}
 d = pathlib.Path(tempfile.mkdtemp(prefix="mce2e-", dir="/var/tmp"))
 d.chmod(0o755)
 for x in ("web", "outbox", "routes"):

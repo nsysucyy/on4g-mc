@@ -84,7 +84,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByLabel('名字').fill('A');
     await p.getByText('一起玩的人').waitFor();
     check(await p.locator('#mem').getAttribute('max') === '8192', size + '｜滑桿最多到剩餘額度');
-    await p.getByLabel('模組包網址').fill('https://modrinth.com/modpack/fabulously-optimized');
+    await p.locator('#pack').fill('https://modrinth.com/modpack/fabulously-optimized');
     await p.getByLabel('遊戲版本').fill('1.20.1');
     await p.getByLabel('一起玩的人').fill('Amy_1, Bob');
     await p.locator('#mem').fill('4096');
@@ -154,9 +154,29 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByText('還沒有伺服器').waitFor();
     check(true, size + '｜刪除後回到清單');
 
+    // 管理員：不受額度限制，可以一直開
+    for (const i of [1, 2]) {
+      await boss.goto(base + '/#/new');
+      await boss.getByLabel('原版').check();
+      check(await boss.locator('#pack').isHidden(), size + '｜選原版就不用貼連結');
+      await boss.getByLabel('遊戲版本').fill('1.21.1');
+      await boss.getByLabel('名字').fill(`boss-${u}-${i}`);
+      await boss.getByLabel('一起玩的人').fill('Boss_1');
+      check(await boss.locator('#mem').getAttribute('max') === '12288', size + '｜管理員的滑桿到主機上限');
+      if (i === 1) await look(boss, '12 管理員開服');
+      await boss.locator('#mem').fill('2048');
+      await boss.getByLabel(/EULA/).check();
+      await boss.getByRole('button', { name: '開伺服器' }).click();
+      await boss.getByText('安裝中').first().waitFor();
+    }
+    await boss.goto(base + '/#/');
+    await boss.getByText('不受額度限制').waitFor();
+    check(await boss.getByRole('link', { name: '開一台' }).count() > 0 && await boss.locator('.world').count() >= 2, size + '｜管理員開了兩台還能再開');
+    await look(boss, '13 管理員清單');
+
     // 失敗的樣子
     await p.goto(base + '/#/new');
-    await p.getByLabel('自己配').check();
+    await p.getByLabel('原版').check();
     await p.getByLabel('名字').fill('bad-' + u);
     await p.getByLabel('遊戲版本').fill('1.20.99');
     await p.getByLabel('一起玩的人').fill('Amy_1');

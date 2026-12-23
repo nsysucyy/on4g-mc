@@ -109,11 +109,14 @@ func (s *Web) list(w http.ResponseWriter, r *http.Request, m me) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Wait)
 	defer cancel()
 	v, notice := s.views(ctx, l)
-	free := 0
+	out := map[string]any{"servers": v, "notice": notice, "free_mb": 0}
 	if h, err := s.api.Host(ctx); err == nil {
-		free = max(h.PoolMB-h.UsedMB, 0)
+		out["free_mb"] = max(h.PoolMB-h.UsedMB, 0)
+		if m.Admin { // 管理員沒有額度，開服頁改用主機大小當上限
+			out["pool_mb"], out["disk_free_gb"], out["max_cpu"] = h.PoolMB, h.DiskFreeGB, maxCPU
+		}
 	}
-	s.json(w, 200, map[string]any{"servers": v, "notice": notice, "free_mb": free})
+	s.json(w, 200, out)
 }
 
 func (s *Web) show(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
@@ -155,7 +158,15 @@ func (s *Web) create(w http.ResponseWriter, r *http.Request, m me) {
 	sv := spec.Server{ID: newID(), Name: in.Name, Owner: m.Username, Kind: in.Kind, Version: in.Version, Pack: in.Pack,
 		MemMB: in.MemMB, DiskGB: in.DiskGB, CPU: in.CPU, Players: in.Players}
 	err := sv.Validate()
-	if err == nil {
+	switch {
+	case err != nil:
+	case sv.Kind != spec.Vanilla && sv.Pack == "":
+		err = spec.Say("請貼模組包連結，或選原版")
+	case m.Admin && sv.CPU > maxCPU:
+		err = spec.Say("一台最多 %d 核", maxCPU)
+	case m.Admin:
+		err = s.db.CreateServerAny(sv)
+	default:
 		err = s.db.CreateServer(sv)
 	}
 	if err != nil {

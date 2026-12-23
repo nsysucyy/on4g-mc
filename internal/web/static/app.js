@@ -134,7 +134,7 @@ function applyPage() {
 
 const left = () => ({ servers: me.quota.servers - me.used.servers, mem: me.quota.mem_mb - me.used.mem_mb,
   disk: me.quota.disk_gb - me.used.disk_gb, cpu: Math.round((me.quota.cpu - me.used.cpu) * 2) / 2 });
-const canCreate = () => { const l = left(); return me.status === 'approved' && l.servers > 0 && l.mem >= 1024 && l.disk >= 5 && l.cpu >= .5; };
+const canCreate = () => { const l = left(); return me.status === 'approved' && (me.admin || l.servers > 0 && l.mem >= 1024 && l.disk >= 5 && l.cpu >= .5); };
 
 function listPage() {
   const box = h('div', { class: 'stack' });
@@ -152,10 +152,10 @@ function listPage() {
       me.status === 'suspended' && h('div', { class: 'alert' }, h('p', {}, '你的帳號目前停權，伺服器都關著，資料還在。原因：'), h('p', { class: 'quote' }, me.reason)),
       d.notice && h('p', { class: 'alert' }, d.notice + '。名單還在，等一下會自動再試。'),
       h('div', { class: 'bar-head' }, h('h1', {}, '我的伺服器'), add),
-      me.status === 'approved' && h('p', { class: 'hint' }, `用了 ${me.used.servers} / ${me.quota.servers} 台、記憶體 ${me.used.mem_mb / 1024} / ${gb(me.quota.mem_mb)}、CPU ${me.used.cpu} / ${me.quota.cpu} 核、硬碟 ${me.used.disk_gb} / ${me.quota.disk_gb} GB。`,
-        !canCreate() && '想再開一台，要先刪掉一台或請管理員調高額度。'),
+      me.status === 'approved' && (me.admin ? h('p', { class: 'hint' }, `你是管理員，不受額度限制。` + (d.notice ? '' : `主機還有 ${gb(d.free_mb)} 記憶體可以開機。`)) : h('p', { class: 'hint' }, `用了 ${me.used.servers} / ${me.quota.servers} 台、記憶體 ${me.used.mem_mb / 1024} / ${gb(me.quota.mem_mb)}、CPU ${me.used.cpu} / ${me.quota.cpu} 核、硬碟 ${me.used.disk_gb} / ${me.quota.disk_gb} GB。`,
+        !canCreate() && '想再開一台，要先刪掉一台或請管理員調高額度。')),
       d.servers.length ? h('div', { class: 'worlds' }, d.servers.map(world))
-        : h('div', { class: 'stack' }, h('p', {}, '還沒有伺服器。選一個模組包，幾分鐘後就能連進去。')),
+        : h('div', { class: 'stack' }, h('p', {}, '還沒有伺服器。貼上模組包連結或選原版，幾分鐘後就能連進去。')),
     ].filter(Boolean));
     if (focus) box.querySelector(`a[href="${focus}"]`)?.focus({ preventScroll: true });
   };
@@ -171,8 +171,17 @@ function world(v) {
       : h('p', { class: 'note' }, v.state === 'installing' ? minutes(v) : `${gb(v.mem_mb)} 記憶體，Minecraft ${v.version}`)));
 }
 
-function newPage() {
-  const l = left(), maxMem = Math.floor(l.mem / 512) * 512;
+async function newPage() {
+  const l = left();
+  if (me.admin && me.status === 'approved') { // 管理員的上限是主機本身
+    const mine = token;
+    let d;
+    try { d = await api('/servers'); } catch (e) { d = { notice: e.message }; }
+    if (mine !== token) return;
+    if (d.notice) { page.replaceChildren(h('p', { class: 'alert' }, d.notice + '，等一下再試。')); return; }
+    Object.assign(l, { servers: Infinity, mem: d.pool_mb, disk: Math.min(d.disk_free_gb, 200), cpu: d.max_cpu });
+  }
+  const maxMem = Math.floor(l.mem / 512) * 512;
   if (!canCreate()) {
     page.replaceChildren(h('div', { class: 'stack narrow' }, h('h1', {}, '額度用完了'),
       h('p', {}, '刪掉一台，或請管理員把額度調高，就能再開新的。'), h('a', { href: '#/' }, '回到我的伺服器')));
@@ -185,21 +194,21 @@ function newPage() {
   const version = h('input', { id: 'version', list: 'versions', autocomplete: 'off', placeholder: '1.20.1' });
   const players = h('input', { id: 'players', autocapitalize: 'none', autocomplete: 'off', spellcheck: false, placeholder: 'Steve_1, Alex_2' });
   const slider = (id, min, max, step, value) => h('input', { id, type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), oninput: sync });
-  const mem = slider('mem', 2048, maxMem, 512, Math.min(maxMem, 4096)), cpu = slider('cpu', .5, l.cpu, .5, Math.max(.5, Math.floor(l.cpu / l.servers * 2) / 2)), disk = slider('disk', 5, l.disk, 1, Math.min(l.disk, Math.max(5, Math.floor(l.disk / l.servers)), 15));
+  const mem = slider('mem', 2048, maxMem, 512, Math.min(maxMem, 4096)), cpu = slider('cpu', .5, l.cpu, .5, me.admin ? 2 : Math.max(.5, Math.floor(l.cpu / l.servers * 2) / 2)), disk = slider('disk', 5, l.disk, 1, Math.min(l.disk, me.admin ? 15 : Math.max(5, Math.floor(l.disk / l.servers)), 15));
   const out = { mem: h('output', { for: 'mem' }), cpu: h('output', { for: 'cpu' }), disk: h('output', { for: 'disk' }) };
   const addr = h('p', { class: 'hint' }), eula = h('input', { type: 'checkbox', id: 'eula' });
   const art = h('div', { class: 'world full' });
   const form = h('form', { noValidate: true });
-  const mode = () => form.elements.mode?.value || 'pack', loader = () => form.elements.loader?.value || 'forge';
-  const packBox = h('div', { class: 'field' }, h('label', { for: 'pack' }, '模組包網址'), pack, h('p', { class: 'hint' }, '到 Modrinth 或 CurseForge 找到模組包，把網址貼過來。'));
-  const loaderBox = h('fieldset', {}, h('legend', {}, '模組載入器'), h('div', { class: 'pick' },
-    radio('loader', 'forge', 'Forge', true), radio('loader', 'neoforge', 'NeoForge'), radio('loader', 'fabric', 'Fabric'), radio('loader', 'vanilla', '原版')));
+  const vanilla = () => form.elements.mode?.value === 'vanilla';
+  const packBox = h('div', { class: 'field' }, h('label', { for: 'pack' }, '模組包連結'), pack, h('p', { class: 'hint' }, '到 Modrinth 或 CurseForge 打開模組包的頁面，把網址貼過來。'));
+  const verHint = h('p', { class: 'hint' }), memHint = h('p', { class: 'hint' });
   const send = h('button', {}, '開伺服器');
   let shown, free = Infinity;
   function sync() {
-    const custom = mode() === 'custom';
-    packBox.hidden = custom; loaderBox.hidden = !custom;
-    mem.min = custom && loader() === 'vanilla' ? '1024' : String(Math.min(2048, maxMem));
+    packBox.hidden = vanilla();
+    verHint.textContent = vanilla() ? '跟大家遊戲裡的版本一樣就好。' : '要跟模組包支援的版本一樣，模組包的頁面上有寫。';
+    memHint.textContent = (vanilla() ? '原版 2 到 4 GB 就夠。' : '小型模組包 4 GB，大型的 6 GB 以上。') + (maxMem <= 6144 ? `你最多能用 ${gb(maxMem)}，不夠的話請管理員調高額度。` : '');
+    mem.min = vanilla() ? '1024' : String(Math.min(2048, maxMem));
     out.mem.textContent = gb(+mem.value); out.cpu.textContent = cpu.value + ' 核'; out.disk.textContent = disk.value + ' GB';
     const n = name.value.trim();
     addr.textContent = n ? `網址會是 ${n.toLowerCase()}.mc.onlte.com` : '3 到 20 個字，小寫英文、數字和 -。網址會用到它。';
@@ -208,15 +217,15 @@ function newPage() {
     if (shown !== n) { shown = n; art.replaceChildren(land(n || 'new', 'running')); }
   }
   form.append(...[
-    h('fieldset', {}, h('legend', {}, '要裝什麼'), h('div', { class: 'pick' }, radio('mode', 'pack', '現成的模組包', true), radio('mode', 'custom', '自己配'))),
-    packBox, loaderBox,
+    h('fieldset', {}, h('legend', {}, '要裝什麼'), h('div', { class: 'pick' }, radio('mode', 'pack', '貼模組包連結', true), radio('mode', 'vanilla', '原版'))),
+    packBox,
     h('div', { class: 'field' }, h('label', { for: 'version' }, '遊戲版本'), version,
       h('datalist', { id: 'versions' }, ['1.21.1', '1.20.1', '1.19.2', '1.18.2', '1.16.5', '1.12.2'].map(v => h('option', { value: v }))),
-      h('p', { class: 'hint' }, '要跟模組包支援的版本一樣。')),
+      verHint),
     h('div', { class: 'field' }, h('label', { for: 'name' }, '名字'), name, addr),
     h('div', { class: 'field' }, h('label', { for: 'players' }, '一起玩的人'), players,
       h('p', { class: 'hint' }, '填 Minecraft ID，用逗號隔開。只有名單上的人進得來，第一個人是管理者。')),
-    h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'mem' }, '記憶體'), out.mem), mem, h('p', { class: 'hint' }, '小型模組包 4 GB，大型的 6 GB 以上。')),
+    h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'mem' }, '記憶體'), out.mem), mem, memHint),
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'cpu' }, 'CPU'), out.cpu), cpu),
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'disk' }, '硬碟'), out.disk), disk),
     full,
@@ -226,10 +235,10 @@ function newPage() {
     e.preventDefault();
     err.hidden = true;
     send.disabled = true;
-    const custom = mode() === 'custom', url = pack.value.trim();
+    const url = pack.value.trim();
     try {
       const r = await api('/servers', { name: name.value.trim(), version: version.value.trim(),
-        kind: custom ? loader() : url.includes('curseforge.com') ? 'curseforge' : 'modrinth', pack: custom ? '' : url,
+        kind: vanilla() ? 'vanilla' : url.includes('curseforge.com') ? 'curseforge' : 'modrinth', pack: vanilla() ? '' : url,
         players: players.value.split(/[\s,，、]+/).filter(Boolean), mem_mb: +mem.value, cpu: +cpu.value, disk_gb: +disk.value, eula: eula.checked });
       if (r.notice) toast(r.notice);
       location.hash = '#/s/' + r.id;
@@ -377,9 +386,9 @@ async function adminPage() {
     h('section', {}, h('h2', {}, '使用者'), rest.map(u => {
       const [grid, quota] = quotaForm(u.quota.servers ? u.quota : d.default_quota), [r, rBox] = reasonField('停權的原因');
       return h('div', { class: 'person' }, h('details', {}, h('summary', {}, h('b', {}, u.username),
-        h('span', { class: 'hint' }, u.status === 'suspended' ? '停權中' : u.status === 'denied' ? '沒有通過' : `${u.quota.servers} 台，${gb(u.quota.mem_mb)}`)),
+        h('span', { class: 'hint' }, u.status === 'suspended' ? '停權中' : u.status === 'denied' ? '沒有通過' : u.username === me.username ? '管理員，不受額度限制' : `${u.quota.servers} 台，${gb(u.quota.mem_mb)}，點開調整`)),
       h('div', {}, u.reason && h('p', { class: 'quote' }, '原因：' + u.reason),
-        u.status === 'approved' && [grid, h('div', {}, decide(u, 'quota', '調整額度', '', () => ({ quota: quota() }))), rBox, h('div', {}, decide(u, 'suspend', '停權', 'danger', () => ({ reason: r.value })))],
+        u.status === 'approved' && [u.username !== me.username && [grid, h('div', {}, decide(u, 'quota', '調整額度', '', () => ({ quota: quota() })))], rBox, h('div', {}, decide(u, 'suspend', '停權', 'danger', () => ({ reason: r.value })))],
         u.status === 'suspended' && h('div', {}, decide(u, 'resume', '恢復', '', () => ({})))) ));
     })),
     h('section', {}, h('h2', {}, '最近的操作'), h('div', { class: 'lines' }, d.audit.slice(0, 30).map(a =>
@@ -406,7 +415,7 @@ async function go() {
   else if (at === '/admin' && me.admin) await adminPage();
   else if (s) serverPage(s[1]);
   else if (!['approved', 'suspended'].includes(me.status)) applyPage();
-  else if (at === '/new') newPage();
+  else if (at === '/new') await newPage();
   else listPage();
 }
 addEventListener('hashchange', () => { go(); page.focus({ preventScroll: true }); });
