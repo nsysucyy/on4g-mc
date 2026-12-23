@@ -156,15 +156,34 @@ func TestHealBroken(t *testing.T) {
 	}
 }
 
-// 補不到的不能說已經補了；靠它的一次倒太多，就不要硬拆。
+// 補不到的不能說已經補了，也不要每看一次就多記一次。
 func TestHealGone(t *testing.T) {
 	w, s, _ := packed(t)
 	w.d.log = noLib
+	for range 4 {
+		w.exit(s.ID, 1)
+		w.a.Sample(ctx)
+		w.a.Start(ctx, s.ID)
+	}
 	w.exit(s.ID, 1)
 	w.a.Sample(ctx)
-	w.exit(s.ID, 1)
-	w.a.Sample(ctx)
-	if st := w.wait(t, s.ID, "error"); len(st.Added) != 0 {
+	if st := w.wait(t, s.ID, "error"); len(st.Added) != 0 || !slices.Equal(w.a.recs[s.ID].Gone, []string{"athena"}) {
+		t.Errorf("%+v %v", st, w.a.recs[s.ID].Gone)
+	}
+}
+
+// 少了重要的模組，靠它的倒一大片：不要硬拆，停下來講。
+func TestHealShortTooMany(t *testing.T) {
+	w, s, _ := packed(t)
+	for n := range maxShort + 1 {
+		f := fmt.Sprintf("m%d.jar", n)
+		must(t, os.WriteFile(filepath.Join(w.k.data, "mods", f), []byte("x"), 0o644))
+		w.d.log = bootLine + "[main/ERROR]: Failed to start the minecraft server\njava.lang.NoClassDefFoundError: big/library/Api\n\tat cool.blocks.Blocks.start(Blocks.java:5) ~[" + f + ":?]\n"
+		w.exit(s.ID, 1)
+		w.a.Sample(ctx)
+	}
+	st := w.wait(t, s.ID, "error")
+	if last := fmt.Sprintf("mods/m%d.jar", maxShort); len(st.Short) != maxShort || !w.has(last) || !strings.Contains(st.Reason, "少了重要的模組") || strings.Contains(st.Reason, "（）") {
 		t.Errorf("%+v", st)
 	}
 }

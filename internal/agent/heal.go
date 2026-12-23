@@ -113,6 +113,13 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 		f.Why = "「" + f.Drop[i].Name + "」少了它需要的模組。拿掉它，世界裡屬於它的東西會消失，所以沒有自動處理"
 		f.Drop = slices.DeleteFunc(f.Drop, func(m doctor.Mod) bool { return m.Short })
 	}
+	gone := slices.Clone(r.Gone)
+	for _, x := range f.Gone {
+		if !slices.Contains(gone, x) {
+			gone = append(gone, x)
+		}
+	}
+	r.Gone = gone
 	short, broken := 0, 0
 	for _, m := range r.Dropped {
 		if m.Short {
@@ -122,12 +129,16 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 		}
 	}
 	for _, m := range f.Drop {
-		if m.Short {
+		if m.Short && !slices.Contains(r.Server.Removed, m.File) {
 			short++
 		}
 	}
 	if short > maxShort {
-		f.Why, f.Drop = fmt.Sprintf("這個模組包少了重要的模組（%s），靠它們的有 %d 個都開不起來", strings.Join(append(slices.Clone(r.Gone), f.Gone...), "、"), short), nil
+		names := ""
+		if len(gone) > 0 {
+			names = "（" + strings.Join(gone, "、") + "）"
+		}
+		f.Why, f.Drop = fmt.Sprintf("這個模組包少了重要的模組%s，靠它的 %d 個模組都開不起來", names, short), nil
 	}
 	if len(f.Broken) > 0 && !r.Installed { // 最後一招：世界還沒玩過，少一個總比整台開不起來好
 		if broken < maxBroken {
@@ -136,7 +147,6 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 			f.Why = fmt.Sprintf("拿掉 %d 個出錯的模組後還是開不起來，這次是「%s」", broken, f.Broken[0].Name)
 		}
 	}
-	r.Gone = append(slices.Clone(r.Gone), f.Gone...)
 	pack := r.Server.Kind == spec.Modrinth || r.Server.Kind == spec.CurseForge
 	back := leftover(root, r.Server.Removed)
 	news := len(f.Need) > 0 || slices.ContainsFunc(f.Drop, func(m doctor.Mod) bool { return !slices.Contains(r.Server.Removed, m.File) })
