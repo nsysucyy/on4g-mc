@@ -303,34 +303,41 @@ func (c *Client) Command(ctx context.Context, id, line string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return c.exec(ctx, id, args)
+	for i := 1; ; i++ {
+		out, code, err := c.exec(ctx, id, args)
+		if err != nil || code == 0 {
+			return out, err
+		}
+		// 舊版遊戲偶爾在登入指令通道時就斷線（1.12.2 約 20 次有 1 次）。這時指令還沒送出去，再試不會做兩次。
+		if i == 3 || !strings.Contains(out, "Failed to connect to RCON server") {
+			return "", spec.Say("伺服器還沒準備好收指令")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
-func (c *Client) exec(ctx context.Context, id string, args []string) (string, error) {
+func (c *Client) exec(ctx context.Context, id string, args []string) (string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var e struct{ Id string }
 	if err := c.call(ctx, "POST", "/containers/"+name(id)+"/exec",
 		map[string]any{"Cmd": args, "AttachStdout": true, "AttachStderr": true}, &e); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	resp, err := c.do(ctx, "POST", "/exec/"+e.Id+"/start", map[string]any{"Detach": false, "Tty": false})
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(&demux{r: resp.Body}, 64<<10))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	var st struct{ ExitCode int }
 	if err := c.call(ctx, "GET", "/exec/"+e.Id+"/json", nil, &st); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if st.ExitCode != 0 {
-		return "", spec.Say("伺服器還沒準備好收指令")
-	}
-	return string(out), nil
+	return string(out), st.ExitCode, nil
 }
 
 type stats struct {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -152,6 +153,52 @@ func TestHungDocker(t *testing.T) {
 			}
 		case <-time.After(2 * time.Second):
 			t.Errorf("%s 一直等", name)
+		}
+	}
+}
+
+// 舊版遊戲偶爾在登入指令通道時就斷線，這時指令還沒送出去，可以再試；其他的失敗不能重做。
+func TestCommandRetry(t *testing.T) {
+	const reset = "2026/12/23 15:37:46 Failed to connect to RCON serverread tcp 127.0.0.1:51208->127.0.0.1:25575: read: connection reset by peer"
+	for _, c := range []struct {
+		name  string
+		fails int
+		msg   string
+		tries int
+		ok    bool
+	}{
+		{"一次就好", 0, "", 1, true},
+		{"斷一次", 1, reset, 2, true},
+		{"一直斷", 99, reset, 3, false},
+		{"送出去之後才失敗", 99, "Failed to execute command", 1, false},
+	} {
+		sock, tries := filepath.Join(t.TempDir(), "d.sock"), 0
+		l, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/containers/mc-a/exec"):
+				tries++
+				io.WriteString(w, `{"Id":"e"}`)
+			case strings.HasSuffix(r.URL.Path, "/exec/e/start"):
+				out := "好了"
+				if tries <= c.fails {
+					out = c.msg
+				}
+				w.Write(append(binary.BigEndian.AppendUint32([]byte{1, 0, 0, 0}, uint32(len(out))), out...))
+			case tries <= c.fails:
+				io.WriteString(w, `{"ExitCode":1}`)
+			default:
+				io.WriteString(w, `{"ExitCode":0}`)
+			}
+		})}
+		go srv.Serve(l)
+		out, err := New(sock).Command(t.Context(), "a", "list")
+		srv.Close()
+		if tries != c.tries || (err == nil) != c.ok || c.ok && out != "好了" {
+			t.Errorf("%s：試了 %d 次 %q %v", c.name, tries, out, err)
 		}
 	}
 }

@@ -229,6 +229,9 @@ try:
     for name, i in ids.items():
         c, r = api("amy", f"/api/servers/{i}/command", {"line": "list"})
         check(c == 200 and "0" in r.get("output", ""), f"{name} 主控台回應：{r}")
+        if len(ids) > 2:  # 舊版遊戲偶爾會在登入指令通道時斷線，要自己重試
+            t = [api("amy", f"/api/servers/{i}/command", {"line": "list"})[0] for _ in range(40)]
+            check(t == [200] * 40, f"{name} 連續 40 次指令都成功（失敗 {40 - t.count(200)} 次）")
     first, *rest = ids
     api("amy", f"/api/servers/{ids[first]}/stop", {})
     for _ in range(30):
