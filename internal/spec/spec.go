@@ -78,6 +78,7 @@ type Status struct {
 	Backups    Backups  `json:"backups"`
 	Dropped    []string `json:"dropped"` // 自動拿掉的模組，在伺服器上開不起來
 	Short      []string `json:"short"`   // 自動拿掉的模組，少了它需要的別的模組
+	Broken     []string `json:"broken"`  // 自動拿掉的模組，自己出錯
 	Added      []string `json:"added"`   // 自動補回來的
 }
 

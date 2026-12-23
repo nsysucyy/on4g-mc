@@ -80,6 +80,7 @@ type record struct {
 	Restoring   int64  `json:"restoring"`    // 正在換成這個時間的備份；世界只有一半，不能開
 
 	Dropped []doctor.Mod `json:"dropped,omitempty"` // 自動拿掉的模組
+	Gone    []string     `json:"gone,omitempty"`    // 試著補裝過，模組包裡根本沒有的
 	Heals   int          `json:"heals"`             // 這次自動處理了幾輪
 	Back    int          `json:"back"`              // 拿掉的又出現，連續幾輪了
 	Why     string       `json:"why,omitempty"`     // 看紀錄得到的失敗原因；再開一次就清掉
@@ -539,11 +540,19 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		if err != nil {
 			return st, false, false, err
 		}
-		st = spec.Status{ID: id, Bundle: b, Backups: bs, Dropped: []string{}, Short: []string{}, Added: append([]string{}, r.Server.Need...), LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
+		st = spec.Status{ID: id, Bundle: b, Backups: bs, Dropped: []string{}, Short: []string{}, Broken: []string{}, Added: []string{}, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
+		for _, x := range r.Server.Need {
+			if !slices.Contains(r.Gone, x) {
+				st.Added = append(st.Added, x)
+			}
+		}
 		for _, m := range r.Dropped {
-			if m.Short {
+			switch {
+			case m.Short:
 				st.Short = append(st.Short, m.Name)
-			} else {
+			case m.Broken:
+				st.Broken = append(st.Broken, m.Name)
+			default:
 				st.Dropped = append(st.Dropped, m.Name)
 			}
 		}

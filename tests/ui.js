@@ -334,9 +334,9 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await boss.locator('#mem').fill('2048');
     await boss.getByLabel(/EULA/).check();
     await boss.getByRole('button', { name: '開伺服器' }).click();
-    const fixed = boss.getByText('自動處理了 4 個模組，你不用做什麼');
+    const fixed = boss.getByText('自動處理了 5 個模組，你不用做什麼');
     await fixed.click();
-    check(await boss.getByText('CIT Resewn').isVisible() && await boss.getByText('athena').isVisible() && await boss.getByText('NetherPortalFix').isVisible(), size + '｜看得到自動拿掉和補回的模組');
+    check(await boss.getByText('CIT Resewn').isVisible() && await boss.getByText('athena').isVisible() && await boss.getByText('NetherPortalFix').isVisible() && await boss.getByText('Particle Effects').isVisible(), size + '｜看得到自動拿掉和補回的模組');
     await boss.waitForTimeout(6000);
     check(await boss.getByText('CIT Resewn').isVisible(), size + '｜打開後不會自己收起來');
     await look(boss, '30 自動處理');

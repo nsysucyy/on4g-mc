@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -15,10 +16,12 @@ import (
 )
 
 const (
-	maxHeals = 25               // 一次開機最多自動處理幾輪
-	maxBack  = 3                // 拿掉的又被裝回來，最多再拿幾次
-	hangFor  = 10 * time.Second // 說自己當掉之後，紀錄這麼久沒動靜就不等了
-	recent   = 10 * time.Minute // 剛當掉的才處理；很久以前就停著的不要自己開起來
+	maxHeals  = 25               // 一次開機最多自動處理幾輪
+	maxBack   = 3                // 拿掉的又被裝回來，最多再拿幾次
+	maxBroken = 5                // 原因不明、只因為紀錄點名就拿掉的，最多幾個
+	maxShort  = 12               // 少了別的模組而拿掉的，最多幾個；再多就是缺了重要的東西
+	hangFor   = 10 * time.Second // 說自己當掉之後，紀錄這麼久沒動靜就不等了
+	recent    = 10 * time.Minute // 剛當掉的才處理；很久以前就停著的不要自己開起來
 )
 
 // 安裝程式靠這些檔案判斷「已經裝好了」；刪掉才會照新的設定重裝一次。
@@ -110,6 +113,30 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 		f.Why = "「" + f.Drop[i].Name + "」少了它需要的模組。拿掉它，世界裡屬於它的東西會消失，所以沒有自動處理"
 		f.Drop = slices.DeleteFunc(f.Drop, func(m doctor.Mod) bool { return m.Short })
 	}
+	short, broken := 0, 0
+	for _, m := range r.Dropped {
+		if m.Short {
+			short++
+		} else if m.Broken {
+			broken++
+		}
+	}
+	for _, m := range f.Drop {
+		if m.Short {
+			short++
+		}
+	}
+	if short > maxShort {
+		f.Why, f.Drop = fmt.Sprintf("這個模組包少了重要的模組（%s），靠它們的有 %d 個都開不起來", strings.Join(append(slices.Clone(r.Gone), f.Gone...), "、"), short), nil
+	}
+	if len(f.Broken) > 0 && !r.Installed { // 最後一招：世界還沒玩過，少一個總比整台開不起來好
+		if broken < maxBroken {
+			f.Drop = append(f.Drop, f.Broken...)
+		} else {
+			f.Why = fmt.Sprintf("拿掉 %d 個出錯的模組後還是開不起來，這次是「%s」", broken, f.Broken[0].Name)
+		}
+	}
+	r.Gone = append(slices.Clone(r.Gone), f.Gone...)
 	pack := r.Server.Kind == spec.Modrinth || r.Server.Kind == spec.CurseForge
 	back := leftover(root, r.Server.Removed)
 	news := len(f.Need) > 0 || slices.ContainsFunc(f.Drop, func(m doctor.Mod) bool { return !slices.Contains(r.Server.Removed, m.File) })

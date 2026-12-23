@@ -143,6 +143,61 @@ java.lang.NoClassDefFoundError: net/minecraft/client/Minecraft
 	}
 }
 
+// 點名了是誰，但看不出是玩家電腦專用的：只當最後一招的候選。有別的模組靠它的不行，拿掉會倒一片。
+func TestBroken(t *testing.T) {
+	pe := forge("particle_effects", "Particle Effects")
+	alone := map[string][]byte{"mods/pe.jar": jar(t, pe), "mods/other.jar": jar(t, forge("other", "Other"))}
+	got := Look(log(t, "forge-deferred.log"), folder(t, alone), nil, nil)
+	if !got.Dead || len(got.Drop) != 0 || !slices.Equal(files(got.Broken), []string{"mods/pe.jar"}) || !strings.Contains(got.Why, "Particle Effects") {
+		t.Errorf("%+v", got)
+	}
+	toml := func(more string) map[string]string {
+		m := forge("addon", "Addon")
+		m["META-INF/mods.toml"] += "[[dependencies.addon]]\nmodId = \"particle_effects\" #x\n" + more
+		return m
+	}
+	for name, c := range map[string]struct {
+		mod  map[string]string
+		need bool
+	}{
+		"forge 必要":    {toml("mandatory = true\n"), true},
+		"forge 選配":    {toml("mandatory = false\n"), false},
+		"neoforge 必要": {toml("type = \"required\"\n"), true},
+		"neoforge 選配": {toml("type = \"optional\"\n"), false},
+		"fabric 必要":   {map[string]string{"fabric.mod.json": `{"id":"addon","depends":{"particle_effects":">=1"},"recommends":{"x":"*"}}`}, true},
+		"fabric 選配":   {map[string]string{"fabric.mod.json": `{"id":"addon","recommends":{"particle_effects":"*"}}`}, false},
+	} {
+		got := Look(log(t, "forge-deferred.log"), folder(t, map[string][]byte{"mods/pe.jar": jar(t, pe), "mods/addon.jar": jar(t, c.mod)}), nil, nil)
+		if (len(got.Broken) == 0) != c.need || got.Why == "" {
+			t.Errorf("%s：%+v", name, got)
+		}
+	}
+}
+
+// 沒有寫是誰，就看讓遊戲當掉的那一筆錯誤是從哪個模組的程式出來的。
+func TestBrokenByFrame(t *testing.T) {
+	r := folder(t, map[string][]byte{"mods/shop-1.jar": jar(t, forge("shop", "Shop")), "mods/jei-2.jar": jar(t, forge("jei", "JEI"))})
+	l := `[12:00:00] [main/ERROR] [jei/]: 外掛載入失敗，跳過
+java.lang.NullPointerException: x
+	at cool.jei.Plugin.load(Plugin.java:1) ~[jei-2.jar%23700!/:?] {}
+[12:00:01] [main/ERROR] [minecraft/Main]: Failed to start the minecraft server
+java.lang.IllegalStateException: 壞了
+	at net.minecraft.core.Registry.get(Registry.java:5) ~[server.jar%2355!/:?] {re:mixin}
+	at cool.shop.Shop.start(Shop.java:5) ~[shop-1.jar%23683!/:?] {re:mixin}
+`
+	if got := Look(l, r, nil, nil); !slices.Equal(files(got.Broken), []string{"mods/shop-1.jar"}) || len(got.Drop) != 0 || !strings.Contains(got.Why, "Shop") {
+		t.Errorf("%+v", got)
+	}
+}
+
+// 試過補裝還是沒有的，不能說已經補了。
+func TestGone(t *testing.T) {
+	r := folder(t, map[string][]byte{"mods/cobblefurnies.jar": jar(t, fabric("cobblefurnies", "CobbleFurnies"))})
+	if got := Look(log(t, "fabric-missing.log"), r, []string{"athena", "fusion"}, nil); !slices.Contains(got.Gone, "athena") {
+		t.Errorf("%+v", got)
+	}
+}
+
 // 為什麼拿掉，要跟玩家講的話不一樣：少了別的模組的，玩家電腦可能也要拿掉。
 func TestShort(t *testing.T) {
 	r := folder(t, map[string][]byte{"mods/certain.jar": jar(t, fabric("certain_questing_additions", "Certain"))})

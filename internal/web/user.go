@@ -82,6 +82,7 @@ type view struct {
 	Backups    spec.Backups `json:"backups"`
 	Dropped    []string     `json:"dropped"`
 	Short      []string     `json:"short"`
+	Broken     []string     `json:"broken"`
 	Added      []string     `json:"added"`
 }
 
@@ -104,7 +105,7 @@ func (s *Web) views(ctx context.Context, list []spec.Server) (out []view, notice
 		if x, ok := st[sv.ID]; ok {
 			v.State, v.Reason, v.LastLines = shown(x), x.Reason, x.LastLines
 			v.MemUsedMB, v.CPUPercent, v.StartedAt, v.Bundle, v.Backups = x.MemUsedMB, x.CPUPercent, x.StartedAt, x.Bundle, x.Backups
-			v.Dropped, v.Short, v.Added = x.Dropped, x.Short, x.Added
+			v.Dropped, v.Short, v.Broken, v.Added = x.Dropped, x.Short, x.Broken, x.Added
 			v.SleepAt, v.ReadyAt, v.Clock, v.ClockAt, v.ClockRuns = x.SleepAt, x.ReadyAt, x.Clock, x.ClockAt, x.ClockRuns
 		} else if err == nil {
 			v.State, v.Reason = "error", "主機上找不到這台，請通知管理員"

@@ -43,7 +43,7 @@ def run(line):
             sp.run(["docker", "logs", "mc-" + sid], stdout=f, stderr=sp.STDOUT)
         ok = st["state"] == "running"
         print(f"{'ok   ' if ok else 'FAIL '}[{time.time() - t:4.0f} 秒] {slug} {version}"
-              + "".join(f"｜{k}{'、'.join(v)}" for k, v in (("拿掉 ", st["dropped"]), ("缺東西拿掉 ", st["short"]), ("補裝 ", st["added"])) if v)
+              + "".join(f"｜{k}{'、'.join(v)}" for k, v in (("拿掉 ", st["dropped"]), ("缺東西拿掉 ", st["short"]), ("壞掉拿掉 ", st["broken"]), ("補裝 ", st["added"])) if v)
               + ("" if ok else f"｜{st['state']} {st['reason']}"), flush=True)
         api("DELETE", f"/v1/servers/{sid}")
     except Exception as e:

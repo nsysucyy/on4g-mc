@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,6 +134,41 @@ java.lang.NoClassDefFoundError: big/library/Api
 	}
 }
 
+// 最後一招：第一次安裝就壞掉、沒有別的模組靠它的，拿掉再試。已經開好過的不動；拿太多還是不行就停。
+func TestHealBroken(t *testing.T) {
+	w, s, _ := packed(t)
+	w.d.log = broken
+	w.exit(s.ID, 1)
+	w.a.Sample(ctx)
+	if st := w.wait(t, s.ID, "installing"); w.d.starts != 2 || w.has("mods/hud-1.jar") || !slices.Equal(st.Broken, []string{"hud-1.jar"}) || len(st.Dropped) != 0 {
+		t.Errorf("開了 %d 次 %+v", w.d.starts, st)
+	}
+	w, s, _ = packed(t)
+	for n := range 9 {
+		f := fmt.Sprintf("mods/m%d.jar", n)
+		must(t, os.WriteFile(filepath.Join(w.k.data, f), []byte("x"), 0o644))
+		w.d.log = strings.ReplaceAll(broken, "mods/hud-1.jar", f)
+		w.exit(s.ID, 1)
+		w.a.Sample(ctx)
+	}
+	if st := w.wait(t, s.ID, "error"); len(st.Broken) != maxBroken || !w.has("mods/m8.jar") || !strings.Contains(st.Reason, "還是") {
+		t.Errorf("%+v", st)
+	}
+}
+
+// 補不到的不能說已經補了；靠它的一次倒太多，就不要硬拆。
+func TestHealGone(t *testing.T) {
+	w, s, _ := packed(t)
+	w.d.log = noLib
+	w.exit(s.ID, 1)
+	w.a.Sample(ctx)
+	w.exit(s.ID, 1)
+	w.a.Sample(ctx)
+	if st := w.wait(t, s.ID, "error"); len(st.Added) != 0 {
+		t.Errorf("%+v", st)
+	}
+}
+
 // 拿掉後又被裝回來：試幾次就停，不要一直重開。
 func TestHealComesBack(t *testing.T) {
 	w, s, _ := packed(t)
@@ -198,9 +234,13 @@ func TestHealMissing(t *testing.T) {
 	}
 }
 
-// 不確定能不能拿掉的不拿，馬上講是誰，記憶體還給別人；使用者可以再按一次開機。
+// 開好過的世界，不確定能不能拿掉的不拿，馬上講是誰，記憶體還給別人；使用者可以再按一次開機。
 func TestHealGiveUp(t *testing.T) {
 	w, s, now := packed(t)
+	w.d.set(s.ID, dock.Info{Exists: true, Running: true, Health: "healthy", StartedAt: 5})
+	w.a.Sample(ctx)
+	must(t, w.a.Restart(ctx, s.ID))
+	w.a.Drain()
 	w.d.log = broken
 	w.a.Sample(ctx)
 	*now = now.Add(11 * time.Second)
@@ -213,7 +253,7 @@ func TestHealGiveUp(t *testing.T) {
 		t.Errorf("%+v %v", h, err)
 	}
 	must(t, w.a.Start(ctx, s.ID))
-	if st := w.wait(t, s.ID, "installing"); st.Reason != "" {
+	if st := w.wait(t, s.ID, "starting"); st.Reason != "" {
 		t.Errorf("%+v", st)
 	}
 }

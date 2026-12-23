@@ -15,22 +15,29 @@ import (
 
 // Mod 是一個模組檔。IDs 包含它裡面包的其他模組。
 type Mod struct {
-	File  string   `json:"file"` // mods/…
-	Name  string   `json:"name"`
-	IDs   []string `json:"ids,omitempty"`
-	Slug  string   `json:"slug,omitempty"`  // 在 CurseForge 上的名字，沒寫就用 id 猜
-	Short bool     `json:"short,omitempty"` // 拿掉是因為少了它需要的模組，不是只能裝在玩家電腦
+	File string   `json:"file"` // mods/…
+	Name string   `json:"name"`
+	IDs  []string `json:"ids,omitempty"`
+	Slug string   `json:"slug,omitempty"` // 在 CurseForge 上的名字，沒寫就用 id 猜
+	// 為什麼拿掉：都沒有就是只能裝在玩家電腦
+	Short  bool `json:"short,omitempty"`  // 少了它需要的模組
+	Broken bool `json:"broken,omitempty"` // 自己出錯，原因不明
+
+	deps []string // 一定要有的其他模組
 }
 
 // Memory 是記憶體不夠時的說明。開好的伺服器不能改記憶體，所以是另外開一台。
 const Memory = "記憶體不夠。開一台記憶體給多一點的，或換小一點的模組包"
 
 type Finding struct {
-	Dead  bool     // 紀錄說遊戲已經當掉；程式不一定會自己結束
-	Drop  []Mod    // 拿掉就好的：只能裝在玩家電腦，或是少了別的模組、怎樣都載不起來的
-	Need  []string // 伺服器也要，但安裝程式以為用不到而沒裝的模組 id
-	Why   string   // 給使用者看的原因；空的是看不出來
-	Lines []string // 紀錄裡最關鍵的幾行
+	Dead bool  // 紀錄說遊戲已經當掉；程式不一定會自己結束
+	Drop []Mod // 拿掉就好的：只能裝在玩家電腦，或是少了別的模組、怎樣都載不起來的
+	// 紀錄點名了，但看不出為什麼壞；沒有別的模組靠它。拿掉可能少東西，只能當最後一招
+	Broken []Mod
+	Gone   []string // 補過了還是沒有的模組 id
+	Need   []string // 伺服器也要，但安裝程式以為用不到而沒裝的模組 id
+	Why    string   // 給使用者看的原因；空的是看不出來
+	Lines  []string // 紀錄裡最關鍵的幾行
 }
 
 var (
@@ -56,6 +63,7 @@ var (
 	fileRe    = regexp.MustCompile(`^\s*Mod [Ff]ile: (?:<?No mod|/data/|\./)?(\S.*?\.jar)`)
 	failRe    = regexp.MustCompile(`([^\t:]{1,80}?) \(([a-z][\w\-]{1,63})\) (?:has failed to load correctly|encountered an error)`)
 	byRe      = regexp.MustCompile(`provided by '([a-z][\w\-]{1,63})'`)
+	taskRe    = regexp.MustCompile(`: Mod '([a-z][\w\-]{1,63})' encountered an error`)
 	createRe  = regexp.MustCompile(`Failed to create mod instance\. ModID: ([a-z][\w\-]{1,63})`)
 	installRe = regexp.MustCompile(`^\s*- Install ([a-z][\w\-]{1,63}), `)
 	fabricRe  = regexp.MustCompile(`^\s*- Mod '.*?' \(([a-z][\w\-]{1,63})\) .* requires .* (?:of|mod) (?:'.*?' \()?([a-z][\w\-]{1,63})\)?, which is missing!`)
@@ -117,6 +125,7 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 	}
 
 	var blamed []string // 說不上來能不能拿掉的
+	var broken []Mod
 	drop := func(m Mod, short bool, line string) {
 		m.Short = short
 		if !slices.ContainsFunc(f.Drop, func(x Mod) bool { return x.File == m.File }) {
@@ -135,6 +144,9 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 		} else if name != "" && !slices.Contains(blamed, name) {
 			blamed = append(blamed, name)
 			f.note(line)
+			if ok && m.File != "" {
+				broken = append(broken, m)
+			}
 		}
 	}
 
@@ -153,7 +165,7 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 				x, ok := mods.file(m[1])
 				blame(x, ok, name, name+"："+problem(block), block)
 			}
-		} else if m := cmp.Or(first(byRe, l), first(createRe, l)); m != "" {
+		} else if m := cmp.Or(first(byRe, l), first(createRe, l), first(taskRe, l)); m != "" {
 			ev := event(lines, i)
 			if y, why, ok := mods.mixin(ev); ok { // 點名的只是第一個碰到的，真正壞的是改遊戲改到一半的那個
 				blame(y, ok, y.Name, why, ev)
@@ -191,6 +203,9 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 		switch {
 		case len(install) > 0 && !slices.Contains(install, d.need): // 載入器自己算過，補那幾個就夠
 		case slices.Contains(tried, d.need) || slices.Contains(lost, d.need):
+			if slices.Contains(tried, d.need) && !slices.Contains(f.Gone, d.need) {
+				f.Gone = append(f.Gone, d.need)
+			}
 			if m, ok := mods.id(d.by); ok {
 				drop(m, slices.Contains(tried, d.need), d.by+" 需要 "+d.need)
 			} else {
@@ -208,7 +223,14 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 			for _, m := range mods.mute() {
 				drop(m, false, m.Name+" 的語言檔是空的")
 			}
+		} else if m, line, ok := mods.fatal(lines); ok {
+			broken, blamed = append(broken, m), append(blamed, m.Name)
+			f.note(line)
 		}
+	}
+	if len(f.Drop)+len(f.Need)+len(short) == 0 && len(broken) > 0 && !mods.needed(broken[0]) { // 後面的常常只是被牽連，一次一個
+		broken[0].Broken = true
+		f.Broken = broken[:1]
 	}
 	switch {
 	case len(f.Drop) > 0:
@@ -383,6 +405,35 @@ func (s *shelf) crashed(l []string, seen witness) (m Mod, short bool, line strin
 		}
 	}
 	return Mod{}, false, "", false
+}
+
+// fatal 是讓遊戲當掉的那一筆錯誤，從哪個模組的程式出來的。
+func (s *shelf) fatal(l []string) (Mod, string, bool) {
+	for i := len(l) - 1; i >= 0; i-- {
+		if !errRe.MatchString(l[i]) || frameRe.MatchString(l[i]) {
+			continue
+		}
+		if ev := event(l, i); slices.ContainsFunc(ev, deadRe.MatchString) {
+			at := 0 // 最底層的原因
+			for j, x := range ev {
+				if strings.HasPrefix(x, "Caused by: ") {
+					at = j
+				}
+			}
+			for _, part := range [][]string{ev[at:], ev} {
+				if m, ok := s.owner(part); ok {
+					return m, strings.TrimSpace(ev[max(at, 1)%len(ev)]), true
+				}
+			}
+			return Mod{}, "", false
+		}
+	}
+	return Mod{}, "", false
+}
+
+// needed：有沒有別的模組一定要有它。
+func (s *shelf) needed(m Mod) bool {
+	return len(m.IDs) > 0 && slices.ContainsFunc(s.all(), func(x Mod) bool { return x.File != m.File && slices.Contains(x.deps, m.IDs[0]) })
 }
 
 // local 把紀錄裡的路徑變成 mods 裡的檔案；不在 mods 裡的不算。

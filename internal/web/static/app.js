@@ -119,12 +119,13 @@ const why = v => v.state === 'error' && h('div', { class: 'why', }, h('p', {}, v
 // fixed：很多模組包沒標清楚哪些模組不能裝在伺服器，開不起來時系統會自己處理
 const fixed = v => {
   const list = (text, l) => l?.length > 0 && [h('p', {}, text), h('ul', {}, l.map(x => h('li', {}, x)))];
-  const n = [v.dropped, v.short, v.added].reduce((s, l) => s + (l?.length || 0), 0);
+  const n = [v.dropped, v.short, v.broken, v.added].reduce((s, l) => s + (l?.length || 0), 0);
   return n > 0 && h('details', { class: 'fixed' }, h('summary', {}, `自動處理了 ${n} 個模組，你不用做什麼`),
     list('這些在伺服器上開不起來（多半是畫面、音效用的），已經從伺服器拿掉：', v.dropped),
-    list('這些要靠別的模組，但模組包沒有附，只好先拿掉：', v.short),
+    list('這些要靠別的模組，但模組包沒有附，只好拿掉：', v.short),
+    list('這些自己會出錯，一裝就整台開不起來，只好拿掉：', v.broken),
     list('這些伺服器也需要，已經補裝：', v.added),
-    h('p', {}, '你和朋友的電腦照常裝整個模組包。', v.short?.length > 0 && '如果進不去，把電腦上「要靠別的模組」的那幾個也拿掉再試。'));
+    h('p', {}, '你和朋友的電腦照常裝整個模組包。', (v.short?.length || v.broken?.length) > 0 && '如果進不去，把電腦上「只好拿掉」的那幾個也拿掉再試。'));
 };
 
 // ---- 各頁
@@ -404,7 +405,7 @@ function serverPage(id) {
       v.state === 'restoring' && h('p', { class: 'note' }, '正在把世界換回備份的樣子，做完就能再開。'),
       countdown(v),
       why(v), up(v) && usage(v)]);
-    setFix(JSON.stringify([v.dropped, v.short, v.added]), () => fixed(v));
+    setFix(JSON.stringify([v.dropped, v.short, v.broken, v.added]), () => fixed(v));
     setActs(v.state + off, () => v.state !== 'suspended' && !['unknown', 'stopping', 'restoring'].includes(v.state) && h('div', { class: 'row' },
         v.state === 'asleep' ? [act('start', '開機'), act('stop', '關機', 'quiet')] : off ? act('start', '開機') : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));
     line.disabled = sendBtn.disabled = v.state !== 'running';

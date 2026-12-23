@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"regexp"
@@ -34,6 +36,7 @@ func Read(dir *os.Root, p string) (Mod, bool) { return (&shelf{dir: dir}).file(p
 func (s *shelf) load(m *Mod) {
 	s.open(m.File, func(z *zip.Reader) {
 		m.Name, m.IDs = describe(z, 0)
+		m.deps = requires(z)
 		for _, f := range z.File {
 			switch f.Name {
 			case "META-INF/mods.toml", "META-INF/neoforge.mods.toml", "fabric.mod.json", "quilt.mod.json", "mcmod.info":
@@ -228,6 +231,7 @@ func (s *shelf) class(want []string) (Mod, bool) {
 var (
 	pageRe   = regexp.MustCompile(`curseforge\.com/minecraft/mc-mods/([a-z0-9][a-z0-9\-]{1,99})`)
 	tomlID   = regexp.MustCompile(`^\s*modId\s*=\s*["']([a-z][\w\-]{1,63})["']`)
+	tomlOpt  = regexp.MustCompile(`^\s*(?:mandatory\s*=\s*false|type\s*=\s*["'](?:optional|incompatible|discouraged)["'])`)
 	tomlName = regexp.MustCompile(`^\s*displayName\s*=\s*["'](.{1,80}?)["']\s*(?:#.*)?$`)
 	jsonID   = regexp.MustCompile(`"id"\s*:\s*"([a-z][\w\-]{1,63})"`)
 	jsonName = regexp.MustCompile(`"name"\s*:\s*"([^"\\]{1,80})"`)
@@ -275,6 +279,40 @@ func describe(z *zip.Reader, depth int) (name string, ids []string) {
 				_, l := describe(x, depth+1)
 				ids = append(ids, l...)
 			}
+		}
+	}
+	return
+}
+
+// requires 是一定要有的其他模組。看不懂的寧可當作需要。
+func requires(z *zip.Reader) (out []string) {
+	for _, f := range z.File {
+		switch f.Name {
+		case "META-INF/mods.toml", "META-INF/neoforge.mods.toml":
+			id, must := "", true
+			add := func() {
+				if id != "" && must {
+					out = append(out, id)
+				}
+				id, must = "", true
+			}
+			in := false
+			for l := range strings.Lines(string(content(f, maxMeta))) {
+				if t := strings.TrimSpace(l); strings.HasPrefix(t, "[") {
+					add()
+					in = strings.HasPrefix(t, "[[dependencies")
+				} else if in {
+					id = cmp.Or(id, first(tomlID, strings.TrimRight(l, "\r\n")))
+					must = must && !tomlOpt.MatchString(l)
+				}
+			}
+			add()
+		case "fabric.mod.json":
+			var v struct {
+				Depends map[string]any `json:"depends"`
+			}
+			json.Unmarshal(content(f, maxMeta), &v)
+			out = append(out, slices.Sorted(maps.Keys(v.Depends))...)
 		}
 	}
 	return
