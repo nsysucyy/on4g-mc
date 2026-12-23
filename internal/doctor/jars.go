@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -19,6 +20,7 @@ const (
 	maxMeta  = 1 << 20  // 模組的描述檔最多讀這麼多
 	maxInner = 24 << 20 // 包在裡面的模組，太大的不看
 	maxJars  = 2000
+	maxFind  = 50000
 )
 
 // shelf 是 mods 資料夾。要用到才打開看，看過就記住。檔案是使用者的，壞掉的跳過。
@@ -117,6 +119,26 @@ func (s *shelf) file(p string) (Mod, bool) {
 	m := Mod{File: p}
 	s.load(&m)
 	return m, true
+}
+
+// find 找 mods 以外叫這個名字的檔案。遊戲的程式和世界的地形檔很多，不看。
+func (s *shelf) find(name string) (out []Mod) {
+	n := 0
+	fs.WalkDir(s.dir.FS(), ".", func(p string, e fs.DirEntry, err error) error {
+		if n++; n > maxFind {
+			return fs.SkipAll
+		}
+		switch {
+		case err != nil:
+			return nil
+		case e.IsDir() && (strings.Count(p, "/") > 6 || slices.Contains([]string{"mods", "libraries", "logs", "region", "entities", "poi"}, e.Name())):
+			return fs.SkipDir
+		case e.Type().IsRegular() && e.Name() == name:
+			out = append(out, Mod{File: p, Name: name})
+		}
+		return nil
+	})
+	return
 }
 
 // id 找模組；自己就是的優先，再來才是包在別人裡面的。

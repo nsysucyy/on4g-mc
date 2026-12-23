@@ -156,6 +156,32 @@ func TestHealBroken(t *testing.T) {
 	}
 }
 
+// 壞掉的資料包也拿掉，兩份只算一個；又被裝回來的，開機前再清一次。
+func TestHealDatapack(t *testing.T) {
+	w, s, _ := packed(t)
+	two := []string{"config/paxi/datapacks/bad.zip", "defaultconfigs/paxi/datapacks/bad.zip"}
+	put := func() {
+		for _, f := range two {
+			must(t, os.MkdirAll(filepath.Join(w.k.data, filepath.Dir(f)), 0o755))
+			must(t, os.WriteFile(filepath.Join(w.k.data, f), []byte("x"), 0o644))
+		}
+	}
+	put()
+	w.d.log = bootLine + "[main/ERROR]: Registry loading errors:\n>> Errors in element a:b:\njava.lang.IllegalStateException: Failed to parse a:worldgen/b.json from pack bad.zip\n" +
+		"[main/WARN] [minecraft/Main]: Failed to load datapacks, can't proceed with server load. You can either fix your datapacks or reset to vanilla with --safeMode\n"
+	w.exit(s.ID, 1)
+	w.a.Sample(ctx)
+	if st := w.wait(t, s.ID, "installing"); w.d.starts != 2 || w.has(two[0]) || w.has(two[1]) || !slices.Equal(st.Broken, []string{"bad.zip"}) {
+		t.Errorf("開了 %d 次 %+v", w.d.starts, st)
+	}
+	put()
+	must(t, w.a.Restart(ctx, s.ID))
+	w.a.Drain()
+	if w.has(two[0]) || w.has(two[1]) {
+		t.Error("又被裝回來的沒清掉")
+	}
+}
+
 // 補不到的不能說已經補了，也不要每看一次就多記一次。
 func TestHealGone(t *testing.T) {
 	w, s, _ := packed(t)

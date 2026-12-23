@@ -1,0 +1,46 @@
+[00:14:50] [main/ERROR] [minecraft/RegistryDataLoader]: Registry loading errors:
+> Errors in registry minecraft:worldgen/world_preset:
+>> Errors in element bclib:amplified:
+java.lang.IllegalStateException: Failed to parse bclib:worldgen/world_preset/amplified.json from pack BE_default_endgen_fix_1.20.x.zip
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_255048_(RegistryDataLoader.java:147)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader$RegistryData.m_254786_(RegistryDataLoader.java:161)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_254785_(RegistryDataLoader.java:63)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_247207_(RegistryDataLoader.java:62)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.server.Main.lambda$main$2(Main.java:167)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.server.Main.main(Main.java:166)
+Caused by: java.lang.RuntimeException: Unknown registry key in ResourceKey[minecraft:root / minecraft:worldgen/chunk_generator]: bclib:betterx; Unknown registry key in ResourceKey[minecraft:root / minecraft:worldgen/chunk_generator]: bclib:betterx missed input: {"minecraft:the_end":{"type":"minecraft:the_end","generator":{"biome_source":{"seed":0,"config":{"center_biomes_size":256,"void_biomes_size":256,"land_biomes_
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_255048_(RegistryDataLoader.java:143)
+	... 26 more
+>> Errors in element bclib:large:
+java.lang.IllegalStateException: Failed to parse bclib:worldgen/world_preset/large.json from pack BE_default_endgen_fix_1.20.x.zip
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_255048_(RegistryDataLoader.java:147)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader$RegistryData.m_254786_(RegistryDataLoader.java:161)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_254785_(RegistryDataLoader.java:63)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_247207_(RegistryDataLoader.java:62)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.server.Main.lambda$main$2(Main.java:167)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.server.Main.main(Main.java:166)
+Caused by: java.lang.RuntimeException: Unknown registry key in ResourceKey[minecraft:root / minecraft:worldgen/chunk_generator]: bclib:betterx; Unknown registry key in ResourceKey[minecraft:root / minecraft:worldgen/chunk_generator]: bclib:betterx missed input: {"minecraft:the_end":{"type":"minecraft:the_end","generator":{"biome_source":{"seed":0,"config":{"center_biomes_size":256,"void_biomes_size":512,"land_biomes_
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_255048_(RegistryDataLoader.java:143)
+	... 26 more
+>> Errors in element bclib:normal:
+java.lang.IllegalStateException: Failed to parse bclib:worldgen/world_preset/normal.json from pack BE_default_endgen_fix_1.20.x.zip
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_255048_(RegistryDataLoader.java:147)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader$RegistryData.m_254786_(RegistryDataLoader.java:161)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_254785_(RegistryDataLoader.java:63)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_247207_(RegistryDataLoader.java:62)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.server.Main.lambda$main$2(Main.java:167)
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.server.Main.main(Main.java:166)
+Caused by: java.lang.RuntimeException: Unknown registry key in ResourceKey[minecraft:root / minecraft:worldgen/chunk_generator]: bclib:betterx; Unknown registry key in ResourceKey[minecraft:root / minecraft:worldgen/chunk_generator]: bclib:betterx missed input: {"minecraft:the_end":{"type":"minecraft:the_end","generator":{"biome_source":{"seed":0,"config":{"center_biomes_size":256,"void_biomes_size":256,"land_biomes_
+	at TRANSFORMER/minecraft@1.20.1/net.minecraft.resources.RegistryDataLoader.m_255048_(RegistryDataLoader.java:143)
+	... 26 more
+
+[00:14:50] [main/WARN] [ModernFix/]: Initial datapack load took 5.314 s
+[00:14:50] [main/WARN] [minecraft/Main]: Failed to load datapacks, can't proceed with server load. You can either fix your datapacks or reset to vanilla with --safeMode
+java.util.concurrent.ExecutionException: java.lang.IllegalStateException: Failed to load registries due to above errors
+	at net.minecraft.server.Main.main(Main.java:195) ~[server-1.20.1-20230612.114412-srg.jar%23679!/:?] {re:mixin,re:classloading,pl:mixin:A}
+Caused by: java.lang.IllegalStateException: Failed to load registries due to above errors
+	at net.minecraft.resources.RegistryDataLoader.m_247207_(RegistryDataLoader.java:77) ~[server-1.20.1-20230612.114412-srg.jar%23679!/:?] {re:mixin,re:classloading,pl:mixin:APP:sparsestructures.mixins.json:MakeStructuresSparseCommon,pl:mixin:APP:lithostitched.mixins.json:common.RegistryDataLoaderMixin,pl:mixin:APP:zeta.mixins.json:RegistryDataLoaderMixin,pl:mixin:APP:fabric-registry-sync-v0.mixins.json:RegistryLoaderMi
+	at net.minecraft.server.Main.lambda$main$2(Main.java:167) ~[server-1.20.1-20230612.114412-srg.jar%23679!/:?] {re:mixin,re:classloading,pl:mixin:A}
+	at net.minecraft.server.Main.main(Main.java:166) ~[server-1.20.1-20230612.114412-srg.jar%23679!/:?] {re:mixin,re:classloading,pl:mixin:A}
+	... 15 more
+

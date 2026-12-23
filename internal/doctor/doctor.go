@@ -44,7 +44,7 @@ var (
 	bootRe = regexp.MustCompile(`(?m)^.{0,12}\[init\] Running as uid=`)
 	doneRe = regexp.MustCompile(`: Done \([\d.,]+ ?s\)! For help`)
 	ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]|§.")
-	deadRe = regexp.MustCompile(`java\.lang\.OutOfMemoryError|Failed to start the minecraft server|Minecraft has crashed!|---- Minecraft Crash Report ----|Incompatible mods found!|Could not execute entrypoint stage|Exception in thread "main"|[Cc]rash report (?:has been )?saved to`)
+	deadRe = regexp.MustCompile(`java\.lang\.OutOfMemoryError|Failed to start the minecraft server|can't proceed with server load|Minecraft has crashed!|---- Minecraft Crash Report ----|Incompatible mods found!|Could not execute entrypoint stage|Exception in thread "main"|[Cc]rash report (?:has been )?saved to`)
 
 	eventRe = regexp.MustCompile(`^\[[^\]]{1,40}\] ?\[[^\]]*?/?(INFO|WARN|ERROR|FATAL|DEBUG|TRACE)\]|^\[[^\]]{1,80}/(INFO|WARN|ERROR|FATAL|DEBUG|TRACE)\]`)
 	errRe   = regexp.MustCompile(`(?:^|\s)((?:[a-z][\w$]*\.)+[A-Z][\w$]*(?:Exception|Error|Throwable|Failure))\b`)
@@ -65,6 +65,7 @@ var (
 	byRe      = regexp.MustCompile(`provided by '([a-z][\w\-]{1,63})'`)
 	taskRe    = regexp.MustCompile(`: Mod '([a-z][\w\-]{1,63})' encountered an error`)
 	createRe  = regexp.MustCompile(`Failed to create mod instance\. ModID: ([a-z][\w\-]{1,63})`)
+	packRe    = regexp.MustCompile(`Failed to parse \S+ from pack (?:file/|mod:|mod/)?(.+?)\s*$`)
 	installRe = regexp.MustCompile(`^\s*- Install ([a-z][\w\-]{1,63}), `)
 	fabricRe  = regexp.MustCompile(`^\s*- Mod '.*?' \(([a-z][\w\-]{1,63})\) .* requires .* (?:of|mod) (?:'.*?' \()?([a-z][\w\-]{1,63})\)?, which is missing!`)
 	moduleRe  = regexp.MustCompile(`FindException: Module (\S+) not found, required by (\S+)`)
@@ -187,6 +188,17 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 				x, ok = mods.inner(strings.ReplaceAll(strings.TrimPrefix(m[2], "org."), ".", "-"))
 			}
 			blame(x, ok, cmp.Or(x.Name, m[2]), l, []string{strings.ReplaceAll(l, "org.lwjgl ", "org.lwjgl.")})
+		} else if p := first(packRe, l); p != "" { // 資料包：放在哪裡看模組包，同一個檔可能有好幾份
+			if slices.Contains(blamed, p) {
+				continue
+			}
+			all := mods.find(p)
+			if x, ok := mods.id(p); ok && len(all) == 0 {
+				blame(x, ok, x.Name, l, nil)
+				continue
+			}
+			broken, blamed = append(broken, all...), append(blamed, p)
+			f.note(l)
 		} else if m := installRe.FindStringSubmatch(l); m != nil {
 			install = append(install, m[1])
 		} else if m := fabricRe.FindStringSubmatch(l); m != nil {
@@ -229,8 +241,12 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 		}
 	}
 	if len(f.Drop)+len(f.Need)+len(short) == 0 && len(broken) > 0 && !mods.needed(broken[0]) { // 後面的常常只是被牽連，一次一個
-		broken[0].Broken = true
-		f.Broken = broken[:1]
+		for _, m := range broken {
+			if m.Name == broken[0].Name {
+				m.Broken = true
+				f.Broken = append(f.Broken, m)
+			}
+		}
 	}
 	switch {
 	case len(f.Drop) > 0:
@@ -239,6 +255,8 @@ func Look(log string, dir *os.Root, tried, lost []string) (f Finding) {
 		f.Why = short[0]
 	case len(f.Need) > 0:
 		f.Why = "模組包少裝了伺服器也需要的模組：" + strings.Join(f.Need, "、")
+	case len(blamed) > 0 && strings.HasSuffix(blamed[0], ".zip"):
+		f.Why = "資料包「" + blamed[0] + "」開不起來"
 	case len(blamed) > 0:
 		f.Why = "模組「" + blamed[0] + "」開不起來"
 	}

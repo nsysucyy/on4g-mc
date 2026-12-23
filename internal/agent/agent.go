@@ -550,8 +550,9 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 			switch {
 			case m.Short:
 				st.Short = append(st.Short, m.Name)
-			case m.Broken:
+			case m.Broken && !slices.Contains(st.Broken, m.Name):
 				st.Broken = append(st.Broken, m.Name)
+			case m.Broken:
 			default:
 				st.Dropped = append(st.Dropped, m.Name)
 			}

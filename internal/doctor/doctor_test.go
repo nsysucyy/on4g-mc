@@ -190,6 +190,26 @@ java.lang.IllegalStateException: 壞了
 	}
 }
 
+// 壞的是資料包不是模組：同一個檔可能放兩份，都要拿。遊戲說不能繼續以後程式不會自己結束。
+func TestDatapack(t *testing.T) {
+	const zip = "BE_default_endgen_fix_1.20.x.zip"
+	r := folder(t, map[string][]byte{"config/paxi/datapacks/" + zip: {1}, "defaultconfigs/paxi/datapacks/" + zip: {1}, "datapacks/good.zip": {1}, "mods/x.jar": jar(t, forge("x", "X"))})
+	got := Look(log(t, "forge-datapack.log"), r, nil, nil)
+	if !got.Dead || len(got.Drop) != 0 || !slices.Equal(files(got.Broken), []string{"config/paxi/datapacks/" + zip, "defaultconfigs/paxi/datapacks/" + zip}) || !strings.Contains(got.Why, zip) {
+		t.Errorf("%+v", got)
+	}
+	// 資料是某個模組自己帶的
+	r = folder(t, map[string][]byte{"mods/x.jar": jar(t, forge("coolworld", "Cool World"))})
+	l := strings.ReplaceAll(log(t, "forge-datapack.log"), "from pack "+zip, "from pack mod:coolworld")
+	if got := Look(l, r, nil, nil); !slices.Equal(files(got.Broken), []string{"mods/x.jar"}) || !strings.Contains(got.Why, "Cool World") {
+		t.Errorf("%+v", got)
+	}
+	// 找不到檔案也要講是誰
+	if got := Look(log(t, "forge-datapack.log"), r, nil, nil); len(got.Broken) != 0 || !strings.Contains(got.Why, zip) {
+		t.Errorf("%+v", got)
+	}
+}
+
 // 試過補裝還是沒有的，不能說已經補了。
 func TestGone(t *testing.T) {
 	r := folder(t, map[string][]byte{"mods/cobblefurnies.jar": jar(t, fabric("cobblefurnies", "CobbleFurnies"))})

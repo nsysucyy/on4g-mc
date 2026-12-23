@@ -120,12 +120,12 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 		}
 	}
 	r.Gone = gone
-	short, broken := 0, 0
+	short, bad := 0, []string{} // 同一個檔放兩份的只算一個
 	for _, m := range r.Dropped {
 		if m.Short {
 			short++
-		} else if m.Broken {
-			broken++
+		} else if m.Broken && !slices.Contains(bad, m.Name) {
+			bad = append(bad, m.Name)
 		}
 	}
 	for _, m := range f.Drop {
@@ -141,10 +141,10 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 		f.Why, f.Drop = fmt.Sprintf("這個模組包少了重要的模組%s，靠它的 %d 個模組都開不起來", names, short), nil
 	}
 	if len(f.Broken) > 0 && !r.Installed { // 最後一招：世界還沒玩過，少一個總比整台開不起來好
-		if broken < maxBroken {
+		if len(bad) < maxBroken {
 			f.Drop = append(f.Drop, f.Broken...)
 		} else {
-			f.Why = fmt.Sprintf("拿掉 %d 個出錯的模組後還是開不起來，這次是「%s」", broken, f.Broken[0].Name)
+			f.Why = fmt.Sprintf("拿掉 %d 個出錯的模組後還是開不起來，這次是「%s」", len(bad), f.Broken[0].Name)
 		}
 	}
 	pack := r.Server.Kind == spec.Modrinth || r.Server.Kind == spec.CurseForge
@@ -201,10 +201,10 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 	return true
 }
 
-// leftover 是說好要拿掉、卻還在 mods 裡的檔案。只管模組：設定檔遊戲自己會再產生，不能每次都刪。
+// leftover 是說好要拿掉、卻還在的檔案。只管模組和資料包：設定檔遊戲自己會再產生，不能每次都刪。
 func leftover(root *os.Root, removed []string) (out []string) {
 	for _, p := range removed {
-		if strings.HasPrefix(p, "mods/") && strings.HasSuffix(p, ".jar") {
+		if strings.HasPrefix(p, "mods/") && strings.HasSuffix(p, ".jar") || strings.HasSuffix(p, ".zip") {
 			if st, err := root.Lstat(p); err == nil && !st.IsDir() {
 				out = append(out, p)
 			}
@@ -213,7 +213,7 @@ func leftover(root *os.Root, removed []string) (out []string) {
 	return
 }
 
-// sweep 在開機前把拿掉的模組清乾淨；安裝到一半刪的，會被安裝程式放回來。
+// sweep 在開機前把拿掉的清乾淨；安裝到一半刪的，會被安裝程式放回來。
 func sweep(dir string, removed []string) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {

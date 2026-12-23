@@ -1,4 +1,4 @@
-# m＝Modrinth、c＝CurseForge，名稱，遊戲版本，記憶體 MB。這些在 2026-12 直接裝都開不起來，各有各的原因。
+# m＝Modrinth、c＝CurseForge，名稱，遊戲版本，記憶體 MB。Modrinth 這幾個在 2026-12 直接裝都開不起來，各有各的原因；CurseForge 是熱門的。
 m better-mc-fabric-bmc2 1.20.1 5500
 m dwellers-modpack 1.20.1 5500
 m better-mc-forge-bmc4 1.20.1 5500
