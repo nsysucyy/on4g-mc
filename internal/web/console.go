@@ -6,10 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"time"
 
 	"on4g-mc/internal/spec"
 )
+
+// noise 是平台自己下指令（對時、換名單）時遊戲印的，不是玩家的事。
+var rcon = regexp.MustCompile(`^\[[^\]]*\] \[RCON (Listener|Client)[^\]]*\]:? (\[[^\]]*\]: )?(Thread RCON Client \S+ (started|shutting down)|Rcon connection from: \S+)\s*$`)
+
+func noise(l string) bool { return rcon.MatchString(l) }
 
 // console 用 SSE 送出伺服器的輸出：每行一個 JSON 字串；伺服器關機時送 end。
 func (s *Web) console(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
@@ -28,6 +34,9 @@ func (s *Web) console(w http.ResponseWriter, r *http.Request, m me, sv spec.Serv
 		sc := bufio.NewScanner(body)
 		sc.Buffer(nil, 1<<20)
 		for sc.Scan() {
+			if noise(sc.Text()) {
+				continue
+			}
 			select {
 			case lines <- spec.Clean(sc.Text()):
 			case <-ctx.Done():

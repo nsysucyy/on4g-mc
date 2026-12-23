@@ -70,14 +70,16 @@ def varint(n):
             return out
 
 
-def ping(host):
-    """跟遊戲的伺服器列表一樣問狀態，回傳 MOTD；沒人接就 None"""
-    def packet(b): return varint(len(b)) + b
+def packet(b): return varint(len(b)) + b
+
+
+def ask(host, state, then):
+    """連進分流器，送出握手和下一個封包，回傳收到的那段文字；沒人接就 None"""
     try:
         with socket.create_connection(("127.0.0.1", 25570), 5) as s:
             s.settimeout(5)
             h = host.encode()
-            s.sendall(packet(b"\0" + varint(763) + varint(len(h)) + h + struct.pack(">H", 25565) + b"\1") + packet(b"\0"))
+            s.sendall(packet(b"\0" + varint(763) + varint(len(h)) + h + struct.pack(">H", 25565) + bytes([state])) + packet(then))
             f = s.makefile("rb")
 
             def read():
@@ -89,10 +91,25 @@ def ping(host):
                     if b < 128:
                         return n
             read(); read()
-            m = json.loads(f.read(read()))["description"]
-            return m if isinstance(m, str) else m.get("text") or "".join(x.get("text", "") if isinstance(x, dict) else x for x in m.get("extra", []))
+            return json.loads(f.read(read()))
     except (OSError, IndexError, ValueError):
         return None
+
+
+def ping(host):
+    """跟遊戲的伺服器列表一樣問狀態，回傳 MOTD；沒人接就 None"""
+    m = ask(host, 1, b"\0")
+    if m is None:
+        return None
+    m = m["description"]
+    return m if isinstance(m, str) else m.get("text") or "".join(x.get("text", "") if isinstance(x, dict) else x for x in m.get("extra", []))
+
+
+def join(host, player):
+    """像玩家按下加入，回傳被擋下來的原因"""
+    n = player.encode()
+    m = ask(host, 2, b"\0" + varint(len(n)) + n + b"\0" * 16)
+    return m if m is None or isinstance(m, str) else m.get("text", "")
 
 
 def bundle(name, running):
@@ -180,10 +197,10 @@ try:
     unit = (pathlib.Path(__file__).parent.parent / "deploy/on4g-mc-router.service").read_text()
     cmd = re.search(r"ExecStart=(.*)", unit)[1].replace("/var/lib/on4g-mc/routes", str(d / "routes"))  # 跟正式的指令一樣
     router = spawn("router", *shlex.split(cmd))
-    def agent(**env): return spawn("agent", BIN / "mcagent", MC_ROOT=d / "agent", MC_POOL_MB=11264, MC_ROUTES=d / "routes/routes.json", MC_RELOAD=f"kill -HUP {router.pid}", MC_SOCK=d / "a.sock", **env)
+    def agent(**env): return spawn("agent", BIN / "mcagent", MC_ROOT=d / "agent", MC_POOL_MB=11264, MC_ROUTES=d / "routes/routes.json", MC_RELOAD=f"kill -HUP {router.pid}", MC_SOCK=d / "a.sock", MC_WAKER="127.0.0.1:18571", **env)
     old_agent = agent()
     time.sleep(2)
-    spawn("web", "setpriv", "--reuid=onmc", "--regid=onmc", "--init-groups", "--no-new-privs", BIN / "mcweb", MC_BIND="127.0.0.1:18113", MC_DB=d / "web/mc.sqlite",
+    spawn("web", "setpriv", "--reuid=onmc", "--regid=onmc", "--init-groups", "--no-new-privs", BIN / "mcweb", MC_BIND="127.0.0.1:18113", MC_DOOR="127.0.0.1:18571", MC_DB=d / "web/mc.sqlite",
           MC_OUTBOX=d / "outbox", MC_SOCK=d / "a.sock", MC_ORIGIN="http://127.0.0.1:18113", SSO_ME_URL="http://127.0.0.1:18188/")
     time.sleep(1.5)
     check(api("amy", "/api/apply", {"want": "測試", "people": 3, "ask": {"mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "申請")
@@ -208,10 +225,11 @@ try:
     for name in ids:  # 公開狀態頁：真的問得到人數上限
         for _ in range(35):
             c, r = api("", "/api/status/" + name)
-            if c == 200 and r["state"] == "running" and r["max"] == 20:
+            if c == 200 and r["state"] == "running" and r["max"] == 20 and r["check"] and r["clock_at"]:
                 break
             time.sleep(3)
         check(c == 200 and r["state"] == "running" and (r["online"], r["max"]) == (0, 20) and r["hours"][-1]["up"] and r["check"] == "ok" and r["days"][-1]["rx"] > 1e6 and r["days"][-1]["tests"] >= 1, f"狀態頁 {name} 測試 {r.get('check')} {r.get('check_ms')} ms、收進 {r['days'][-1]['rx'] // 1000000} MB {r.get('state')} {r.get('online')}/{r.get('max')}")
+        check(0 <= r["clock"] < 24000 and time.time() - r["clock_at"] < 400, f"{name} 遊戲時間 {r['clock']}（{'在走' if r['clock_runs'] else '停著'}）")
     if PACKS:
         for n in ids:
             files(n)
@@ -251,11 +269,31 @@ try:
     check(all(state(n) == "asleep" for n in rest) and state(first) == "stopped", f"沒人在線就休眠（{time.time() - t:.0f} 秒），自己關的不算")
     check(time.time() - t > 50, "不會太早休眠")
     check(api("boss", "/api/admin/overview")[1]["host"]["used_mb"] == 0, "記憶體都讓出來了")
-    api("amy", f"/api/servers/{ids[rest[0]]}/start", {})
+    nap, other = rest[0], rest[-1]
+    door = nap + ".mc.onlte.com"
+    check("休眠中" in (ping(door) or ""), f"伺服器清單看得到：{ping(door)}")
+    check("名單" in (join(door, "Stranger") or "") and state(nap) == "asleep", "名單外的人叫不醒")
+    friend = api("amy", f"/api/servers/{ids[nap]}")[1]["players"][0]
+    said = join(door, friend.upper())
+    check("叫醒" in (said or ""), f"朋友按加入：{said}")
     t = time.time()
-    while state(rest[0]) != "running" and time.time() - t < 200:
-        time.sleep(3)
-    check(state(rest[0]) == "running", f"按開機就回來（{time.time() - t:.0f} 秒）")
+    c, r = api("", "/api/status/" + nap)
+    check(r["state"] == "starting" and 0 < r["ready_at"] - t < 200, f"狀態頁馬上變成啟動中，倒數 {r['ready_at'] - t:.0f} 秒")
+    again = join(door, friend)
+    check("正在開機" in (again or ""), f"太早再按一次：{again}")
+    while state(nap) != "running" and time.time() - t < 200:
+        time.sleep(1)
+    took = time.time() - t
+    for _ in range(8):  # 最多 5 秒換回遊戲
+        if ping(door) == nap:
+            break
+        time.sleep(1)
+    check(ping(door) == nap, f"叫醒後連得到遊戲（{took:.0f} 秒開好，又過 {time.time() - t - took:.0f} 秒連得到）")
+    check(join(first + ".mc.onlte.com", "Notch") is None and state(first) == "stopped", "主人自己關的叫不醒")
+    if other != nap:
+        api("amy", f"/api/servers/{ids[other]}/stop", {})
+        time.sleep(1)
+        check(state(other) == "stopped" and join(other + ".mc.onlte.com", "Notch") is None, "休眠時按關機，就不會再被叫醒")
 finally:
     try:
         t = time.time()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -68,6 +69,11 @@ func main() {
 		srv.Shutdown(c)
 		close(closed)
 	}()
+	door, err := net.Listen("tcp", env("MC_DOOR", "127.0.0.1:25571")) // 休眠的伺服器，分流器會把人送來這裡
+	if err != nil {
+		log.Fatal("門口開不起來：", err)
+	}
+	go h.Door().Serve(ctx, door)
 	log.Print("mcweb 就緒 ", srv.Addr)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Print(err)

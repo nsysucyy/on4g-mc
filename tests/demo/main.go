@@ -13,6 +13,7 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,8 @@ type box struct {
 	lines   []string
 	packed  time.Time
 	slept   bool
+	empty   time.Time // 從什麼時候開始沒人
+	clock   int
 	files   map[string]int64
 }
 
@@ -96,7 +99,10 @@ func (f *fake) Start(_ context.Context, id string) error {
 		if f.used()+b.sv.MemMB > pool {
 			return agentclient.ErrFull
 		}
-		b.started, b.state, b.slept = time.Now(), "installing", false
+		b.started, b.state = time.Now(), "installing"
+		if b.slept {
+			b.state, b.slept = "starting", false
+		}
 		b.lines = append(b.lines, "[init] Resolving type given "+strings.ToUpper(string(b.sv.Kind)),
 			"\x1b[32m[19:52:01] [main/INFO]: Loading Minecraft "+b.sv.Version+"\x1b[0m",
 			`<img src=x onerror="document.title='XSS'"> 這行要原樣顯示`)
@@ -119,7 +125,7 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 	defer f.mu.Unlock()
 	out := map[string]spec.Status{}
 	for id, b := range f.m {
-		if b.state == "installing" && time.Since(b.started) > 3*time.Second {
+		if b.state == "installing" && time.Since(b.started) > 3*time.Second || b.state == "starting" && time.Since(b.started) > 8*time.Second {
 			b.state = "running"
 			b.lines = append(b.lines, `[19:52:31] [Server thread/INFO]: Done (24.117s)! For help, type "help"`)
 			if strings.HasPrefix(b.sv.Name, "bad") {
@@ -131,8 +137,14 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 		case "running":
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = b.sv.MemMB*68/100, 38+float64(time.Now().Unix()%7), b.started.Unix()
 			st.Online, st.MaxPlayers = 2, 20
+			st.Clock, st.ClockAt, st.ClockRuns = (b.clock+18500)%24000, b.started.Unix(), true
+			if !b.empty.IsZero() {
+				st.Online, st.SleepAt = 0, b.empty.Add(20*time.Minute).Unix()
+			}
 			st.NetRx, st.NetTx = 3_100_000, 48_000_000
 			st.Check, st.CheckMS, st.CheckedAt = "ok", 12, time.Now().Unix()
+		case "starting":
+			st.StartedAt, st.ReadyAt = b.started.Unix(), b.started.Unix()+8
 		case "installing":
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = 420, 96, b.started.Unix()
 		case "error":
@@ -183,8 +195,14 @@ func (f *fake) Logs(ctx context.Context, id string, _ int) (io.ReadCloser, error
 func (f *fake) Command(_ context.Context, id, line string) (string, error) {
 	return "There are 0 of a max of 20 players online:", f.with(id, func(b *box) error {
 		b.lines = append(b.lines, "[19:53:02] [Server thread/INFO]: 執行 "+line)
+		if line == "沒人" {
+			b.empty = time.Now().Add(-8 * time.Minute)
+		}
+		if n, ok := strings.CutPrefix(line, "時間 "); ok {
+			b.clock, _ = strconv.Atoi(n)
+		}
 		if line == "休眠" { // 示範用：假裝 20 分鐘沒人
-			b.state, b.slept = "stopped", true
+			b.state, b.slept, b.empty = "stopped", true, time.Time{}
 		}
 		return nil
 	})

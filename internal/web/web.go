@@ -54,6 +54,9 @@ type Web struct {
 	undo   map[string]bool        // 建立失敗、還沒確定主機上清掉的伺服器
 	last   map[string]spec.Status // 上次量到的狀態，給公開頁用
 	lastAt time.Time
+	tried  time.Time // 上次去問的時間，沒問到也算
+
+	asking sync.Mutex // 一次只問一個
 }
 
 // DefaultQuota 是核准時預填的額度。

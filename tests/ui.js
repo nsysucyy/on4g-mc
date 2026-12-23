@@ -153,6 +153,26 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     check(/GB/.test(await open1.locator('.chart', { hasText: '傳出是' }).locator('.tiles').innerText()), size + '｜狀態頁有流量');
     check(await open1.locator('.strip .warn, .strip .bad').count() > 0, size + '｜連不上的日子看得出來');
     await look(open1, '16 狀態頁');
+    // 遊戲時間、天色、倒數
+    const say = async t => { await p.getByRole('tab').first().click(); await p.getByLabel('指令').fill(t); await p.getByRole('button', { name: '送出' }).click(); await p.waitForTimeout(3300); }; // 公開頁最多舊 3 秒
+    const clockAt = async () => { const [h, m] = (await open1.locator('.clock [role=timer]').innerText()).split(':').map(Number); return h * 60 + m; };
+    const c0 = await clockAt(); await open1.waitForTimeout(3000);
+    const ran = (await clockAt() - c0 + 1440) % 1440;
+    check(ran >= 2 && ran <= 6, `${size}｜遊戲時間會走，20 分鐘一天（3 秒走了 ${ran} 分）`);
+    const sky = () => open1.locator('.world canvas').first().evaluate(c => { const d = c.getContext('2d').getImageData(0, 0, 1, 1).data; return d[0] + d[1] + d[2]; });
+    const night = await sky();
+    await say('時間 11500'); await open1.reload(); await open1.locator('.clock').waitFor();
+    check(await sky() > night + 150, `${size}｜白天的天空比晚上亮（${night} → ${await sky()}）`);
+    await look(open1, '24 白天');
+    await say('時間 17900'); await open1.reload(); await open1.locator('.clock').waitFor();
+    await look(open1, '25 黃昏');
+    await say('沒人'); await open1.reload();
+    const left = open1.locator('.now [role=timer]');
+    await left.waitFor();
+    const a = await left.innerText(); await open1.waitForTimeout(2200); const b = await left.innerText();
+    check(/^1[12]:\d\d$/.test(a) && b < a, `${size}｜多久會休眠有在倒數（${a} → ${b}）`);
+    await look(open1, '26 快休眠');
+    await p.getByRole('tab', { name: '設定' }).click();
     await chart.locator('summary').click();
     await chart.locator('.lines').getByText('個人在玩').first().waitFor();
     await p.getByLabel(/公開狀態頁/).uncheck();
@@ -215,8 +235,11 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await nap.goto(base + '/#/status/' + name);
     await nap.locator('.state', { hasText: '休眠中' }).waitFor();
     await look(nap, '23 狀態頁休眠中');
-    await nap.close();
+    check(await p.getByRole('button', { name: '關機', exact: true }).count() === 1, size + '｜休眠時也能真的關機');
     await p.getByRole('button', { name: '開機', exact: true }).click();
+    await nap.locator('.state', { hasText: '啟動中' }).waitFor({ timeout: 7000 });
+    check(/^0:0\d$|快好了/.test(await nap.locator('.now [role=timer]').innerText()), size + '｜叫醒後倒數多久能玩');
+    await nap.close();
     await p.getByText('運作中').first().waitFor({ timeout: 12000 });
     await p.getByRole('button', { name: '關機', exact: true }).click();
     await p.getByText('已關機').first().waitFor();

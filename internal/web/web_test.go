@@ -992,3 +992,133 @@ func TestAsleep(t *testing.T) {
 		t.Error(m["state"])
 	}
 }
+
+// 朋友在遊戲裡按加入，休眠的伺服器就會醒；看清單不會。
+func TestDoor(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	set := func(v spec.Status) {
+		v.ID = id
+		s.api.mu.Lock()
+		s.api.st[id] = v
+		s.api.mu.Unlock()
+		s.h.mu.Lock()
+		s.h.tried = time.Time{}
+		s.h.mu.Unlock()
+	}
+	started := func() (n int) {
+		for _, c := range s.api.seen() {
+			if c == "start "+id {
+				n++
+			}
+		}
+		return
+	}
+	d, now := s.h.Door(), time.Now().Unix()
+	base := started() // 建立時會自己開一次
+	look := func() string { return d.Look(t.Context(), "one.mc.onlte.com") }
+	join := func(who string) string { return d.Join(t.Context(), "one.mc.onlte.com", who) }
+	want := func(got string, parts ...string) {
+		t.Helper()
+		for _, p := range parts {
+			if !strings.Contains(got, p) {
+				t.Errorf("%q 少了 %q", got, p)
+			}
+		}
+	}
+	nap := spec.Status{State: "stopped", Asleep: true}
+
+	set(nap)
+	want(look(), "休眠中", "按加入")
+	want(join("Stranger"), "名單")
+	if started() != base {
+		t.Fatal("名單外的人叫不醒")
+	}
+	s.api.fail = map[string]error{"start": agentclient.ErrFull}
+	want(join("Amy_1"), "滿了")
+	s.api.fail = nil
+	if got := join("amy_1"); started() != base+2 || !strings.Contains(got, "叫醒") { // 名字不分大小寫
+		t.Fatal(got, s.api.seen())
+	}
+	if l, _ := s.db.AuditList(1); l[0].Action != "wake" || l[0].Target != "one" || l[0].Detail != "amy_1" {
+		t.Errorf("%+v", l[0])
+	}
+
+	set(spec.Status{State: "starting", StartedAt: now - 20, ReadyAt: now + 33})
+	want(look(), "正在開機", "35 秒")
+	want(join("Amy_1"), "35 秒", "再按一次加入")
+	set(spec.Status{State: "starting", StartedAt: now - 80, ReadyAt: now - 20})
+	want(look(), "快好了")
+	set(spec.Status{State: "running"})
+	want(join("Amy_1"), "再按一次加入")
+	set(spec.Status{State: "error", Reason: "祕密原因"})
+	if got := join("Amy_1"); strings.Contains(got, "祕密") || !strings.Contains(got, "主人") {
+		t.Error(got)
+	}
+	set(spec.Status{State: "stopped"}) // 主人自己關的
+	want(join("Amy_1"), "主人")
+	if started() != base+2 {
+		t.Error("只有休眠的能叫醒")
+	}
+
+	// 停權的人的伺服器叫不醒；沒有的名字不能透露什麼
+	set(nap)
+	s.ok("boss", "POST", "/api/admin/users/amy/suspend", `{"reason":"測試"}`)
+	join("Amy_1")
+	if started() != base+2 {
+		t.Error("停權的不能叫醒")
+	}
+	for _, h := range []string{"two.mc.onlte.com", "one", "one.evil.example", ""} {
+		want(d.Join(t.Context(), h, "Amy_1"), "找不到")
+	}
+
+	// 知道網址就能進的，誰都能叫醒
+	s.ok("boss", "POST", "/api/admin/users/amy/resume", `{}`)
+	s.db.SetAccess(id, spec.Access{Open: true})
+	set(nap)
+	want(join("Stranger"), "叫醒")
+	if started() != base+3 {
+		t.Error(s.api.seen())
+	}
+}
+
+// 倒數和天色要的時間，主人頁和公開頁都有；公開頁不用等 30 秒才更新，但一直重整也不會一直問主機。
+func TestCountdownFields(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	s.db.SetPublic(id, true)
+	s.api.mu.Lock()
+	s.api.st[id] = spec.Status{ID: id, State: "running", SleepAt: 111, ReadyAt: 222, Clock: 6000, ClockAt: 333, ClockRuns: true}
+	s.api.mu.Unlock()
+	n := len(s.api.seen())
+	for range 5 {
+		s.ok("", "GET", "/api/status/one", "")
+	}
+	if got := len(s.api.seen()) - n; got != 1 {
+		t.Errorf("問了主機 %d 次", got)
+	}
+	for _, p := range []struct{ who, path string }{{"amy", "/api/servers/" + id}, {"", "/api/status/one"}} {
+		m := s.ok(p.who, "GET", p.path, "")
+		if m["sleep_at"] != 111.0 || m["ready_at"] != 222.0 || m["clock"] != 6000.0 || m["clock_at"] != 333.0 || m["clock_runs"] != true {
+			t.Errorf("%s %v", p.path, m)
+		}
+	}
+}
+
+// 平台自己對時、問人數的紀錄不用給使用者看。
+func TestConsoleHidesOurOwnLines(t *testing.T) {
+	for l, hide := range map[string]bool{
+		"[15:36:26] [RCON Listener #1/INFO]: Thread RCON Client /0:0:0:0:0:0:0:1 started":          true,
+		"[15:36:26] [RCON Client /127.0.0.1 #5/INFO]: Thread RCON Client /127.0.0.1 shutting down": true,
+		"[15:37:19] [RCON Listener #1/INFO]: Rcon connection from: /127.0.0.1":                     true,
+		"[15:37:19] [Server thread/INFO]: <Steve_1> Thread RCON Client /0 started":                 false,
+		"[15:37:19] [Server thread/INFO]: Steve_1 joined the game":                                 false,
+		"[15:37:19] [RCON Listener #1/INFO]: RCON running on 0.0.0.0:25575":                        false,
+	} {
+		if noise(l) != hide {
+			t.Errorf("%q %v", l, noise(l))
+		}
+	}
+}

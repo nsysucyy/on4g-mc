@@ -24,11 +24,33 @@ async function send(path, body) {
   try {
     r = await fetch('/api' + path, body === undefined ? {} : { method: 'POST', body });
   } catch { throw new Error('網路不通，檢查一下連線再試'); }
-  const j = await r.json().catch(() => ({}));
+  const j = await r.json().catch(() => ({})), off = Date.parse(r.headers.get('date')) - Date.now();
+  if (Math.abs(off - skew) > 2000) skew = off; // 手機的時鐘不準，倒數也要準
   if (r.ok) return j;
   if (r.status === 401 && path !== '/me') { me = {}; go(); }
   throw Object.assign(new Error(j.error || '出了點問題，請稍後再試'), { status: r.status });
 }
+
+let skew = 0;
+const nowSec = () => (Date.now() + skew) / 1000;
+// timer 是每秒會動的字：f 回傳現在要顯示什麼
+function timer(f, attrs = {}) {
+  const e = h('span', { role: 'timer', ...attrs }, f());
+  e.tick = () => { const s = f(); if (e.textContent !== s) e.textContent = s; };
+  e.dataset.tick = '';
+  return e;
+}
+setInterval(() => { if (!document.hidden) document.querySelectorAll('[data-tick]').forEach(e => e.tick?.()); }, 1000);
+const mmss = n => `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`;
+const until = t => Math.max(0, Math.ceil(t - nowSec()));
+
+// 遊戲裡現在幾點（0–24000，0 是早上六點）；不知道是 null。一秒 20 格
+const gameTime = v => v.clock_at ? (v.clock + (v.clock_runs ? Math.max(0, nowSec() - v.clock_at) * 20 : 0)) % 24000 : null;
+const gameClock = t => { const m = Math.floor(t * 60 / 1000 + 360) % 1440; return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
+const clock = v => v.state === 'running' && v.clock_at > 0 && h('div', { class: 'clock' }, h('span', {}, v.clock_runs ? '遊戲時間' : '遊戲時間（停著）'), timer(() => gameClock(gameTime(v))));
+// 倒數：開機中還要多久、多久沒人就休眠
+const countdown = v => v.state === 'starting' && v.ready_at > 0 ? h('p', { class: 'now' }, timer(() => until(v.ready_at) ? mmss(until(v.ready_at)) : '快好了', { class: 'big' }), h('span', { class: 'note' }, '大概還要這麼久'))
+  : v.state === 'running' && v.sleep_at > 0 && h('p', { class: 'now' }, timer(() => until(v.sleep_at) ? mmss(until(v.sleep_at)) : '準備休眠', { class: 'big' }), h('span', { class: 'note' }, '內沒人進來就休眠'));
 
 let toastTimer;
 function toast(text) {
@@ -56,15 +78,16 @@ const NAMES = { installing: '安裝中', starting: '啟動中', running: '運作
 const stateTag = s => h('span', { class: 'state', 'data-s': s }, h('i'), NAMES[s] || s);
 const up = v => ['installing', 'starting', 'running'].includes(v.state) || v.started_at > 0;
 
-function land(seed, state, started) {
+function land(seed, state, started, v = {}) {
   const c = h('canvas', { 'aria-hidden': 'true' });
   const paint = () => {
     const min = started ? (Date.now() / 1000 - started) / 60 : 0;
-    draw(c, seed, state, state === 'installing' ? .3 + .6 * (1 - Math.exp(-min / 4)) : 1); // 越裝越完整，但不假裝知道進度
+    draw(c, seed, state, state === 'installing' ? .3 + .6 * (1 - Math.exp(-min / 4)) : 1, gameTime(v)); // 越裝越完整，但不假裝知道進度
   };
   const o = new ResizeObserver(paint);
   o.observe(c);
   leave.push(() => o.disconnect());
+  if (v.clock_runs) { c.tick = () => { if (Math.floor(nowSec()) % 5 === 0) paint(); }; c.dataset.tick = ''; } // 太陽慢慢走
   return c;
 }
 
@@ -210,9 +233,9 @@ function listPage() {
 }
 
 function world(v) {
-  return h('article', { class: 'world' }, land(v.id, v.state, v.started_at), h('div', { class: 'under' },
+  return h('article', { class: 'world' }, land(v.id, v.state, v.started_at, v), clock(v), h('div', { class: 'under' },
     h('div', { class: 'title' }, h('h2', {}, h('a', { href: '#/s/' + v.id }, v.name)), stateTag(v.state)),
-    v.state === 'running' ? usage(v)[0] : v.state === 'error' ? h('p', { class: 'note' }, v.reason)
+    countdown(v), v.state === 'running' ? usage(v)[0] : v.state === 'error' ? h('p', { class: 'note' }, v.reason)
       : h('p', { class: 'note' }, v.state === 'installing' ? minutes(v) : `${gb(v.mem_mb)} 記憶體，Minecraft ${v.version}`)));
 }
 
@@ -355,7 +378,7 @@ function serverPage(id) {
     if (mine !== token) return;
     const minute = v.state === 'installing' ? Date.now() / 6e4 | 0 : '';
     const off = v.state === 'stopped' || v.state === 'asleep' || v.state === 'error' && !v.started_at;
-    setArt(v.state + minute, () => land(v.id, v.state, v.started_at));
+    setArt(v.state + minute + v.clock_at, () => [land(v.id, v.state, v.started_at, v), clock(v)]);
     setTitle(v.state, () => h('div', { class: 'title' }, h('h1', {}, v.name), stateTag(v.state)));
     setAddr(v.public, () => [address(v), v.public && h('div', { class: 'row share' }, h('a', { href: '#/status/' + v.name }, '看公開狀態頁'),
       h('button', { type: 'button', class: 'quiet', onclick: async () => {
@@ -365,10 +388,11 @@ function serverPage(id) {
     setInfo(JSON.stringify(v) + minute, () => [v.notice && h('p', { class: 'note' }, v.notice + '，等一下會自動再試。'),
       v.state === 'installing' && h('p', { class: 'note' }, `${minutes(v)}。大型模組包第一次安裝可能要 10 分鐘以上，可以先離開這一頁。`),
       v.state === 'suspended' && h('p', { class: 'note' }, '帳號停權期間不能操作，資料還在。'),
-      v.state === 'asleep' && h('p', { class: 'note' }, '20 分鐘沒人在線，先休眠把記憶體讓出來。世界已經存好，按開機就能再玩。'),
+      v.state === 'asleep' && h('p', { class: 'note' }, '20 分鐘沒人在線，先休眠把記憶體讓出來，世界已經存好。朋友在遊戲裡按加入就會自動叫醒；不想被叫醒就按關機。'),
+      countdown(v),
       why(v), up(v) && usage(v)]);
     setActs(v.state + off, () => v.state !== 'suspended' && v.state !== 'unknown' && v.state !== 'stopping' && h('div', { class: 'row' },
-        off ? act('start', '開機') : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));
+        v.state === 'asleep' ? [act('start', '開機'), act('stop', '關機', 'quiet')] : off ? act('start', '開機') : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));
     line.disabled = sendBtn.disabled = v.state !== 'running';
     const b = v.bundle, packIt = (text, cls) => h('button', { type: 'button', class: cls, disabled: v.state === 'suspended' || v.state === 'installing', onclick: e => busy(e.target, async () => { await api(`/servers/${id}/bundle`, {}); await load(); }) }, text);
     setPack(JSON.stringify([b, v.state === 'suspended', v.state === 'installing']), () => [h('h2', {}, '打包下載'),
@@ -431,7 +455,7 @@ const ago = t => { const m = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60
 // statusPage 是每台伺服器的公開頁，不用登入。
 function statusPage(name) {
   const head = h('div', { class: 'stack' }), charts = h('div', { class: 'stack' }), box = h('div', { class: 'stack' }, head, charts), title = document.title;
-  let last = '', drawn = '';
+  let last = '', drawn = '', soon = false;
   leave.push(() => document.title = title);
   const load = async () => {
     const mine = token;
@@ -442,6 +466,7 @@ function statusPage(name) {
     }
     if (mine !== token) return;
     document.title = v.name + '｜onlte 開服';
+    soon = ['asleep', 'starting', 'stopping'].includes(v.state) || v.sleep_at > 0 && until(v.sleep_at) < 10;
     const on = v.state === 'running', hour = t => new Date((t + 28800) * 1000).getUTCHours() + ' 點', day = t => new Date(t * 1000).toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric', timeZone: 'Asia/Taipei' });
     const hours = v.hours.map(x => ({ ...x, value: x.up ? x.online : 0, off: x.known && !x.up })), days = v.days.map(x => ({ ...x, value: x.minutes, off: x.known && !x.minutes }));
     const most = Math.max(4, ...hours.map(x => x.value));
@@ -449,10 +474,10 @@ function statusPage(name) {
     const row = (k, t) => [h('dt', {}, k), h('dd', {}, t)];
     const { hours: _, days: __, ...rest } = v, now = JSON.stringify(rest), past = JSON.stringify([v.hours, v.days, v.checked_at]);
     if (now !== last) head.replaceChildren(
-      h('div', { class: 'world full on-stone' }, land(v.name, v.state, v.started_at), h('div', { class: 'under' },
+      h('div', { class: 'world full on-stone' }, land(v.name, v.state, v.started_at, v), clock(v), h('div', { class: 'under' },
         h('div', { class: 'title' }, h('h1', {}, v.name), stateTag(v.state)), address(v),
         h('p', { class: 'now' }, on && v.max ? [h('b', {}, v.online ? `${v.online} 個人在玩` : '現在沒有人在玩'), h('span', { class: 'note' }, `上限 ${v.max} 人`)]
-          : on ? h('span', { class: 'note' }, '正在問有幾個人在玩') : h('span', { class: 'note' }, { stopped: '主人還沒開機。', asleep: '20 分鐘沒人在線，先休眠了。想玩的話請主人按開機。', unknown: '暫時不知道有沒有開，等一下會自動更新。', error: '伺服器出了問題，主人看得到原因。' }[v.state] || '正在準備，等一下就能進去。')))),
+          : on ? h('span', { class: 'note' }, '正在問有幾個人在玩') : h('span', { class: 'note' }, { stopped: '主人還沒開機。', asleep: '20 分鐘沒人在線，先休眠了。在遊戲裡按加入就會叫醒它，等開好再加入一次。', unknown: '暫時不知道有沒有開，等一下會自動更新。', error: '伺服器出了問題，主人看得到原因。' }[v.state] || '正在準備，等一下就能進去。')), countdown(v))),
       h('dl', { class: 'facts' }, on && row('開了多久', ago(v.started_at)), row('遊戲版本', v.version), row('類型', KIND[v.kind]),
         v.pack && row('模組包', /^https:/.test(v.pack) ? h('a', { href: v.pack, target: '_blank', rel: 'noopener' }, v.pack.split('/')[v.pack.includes('curseforge') ? 5 : 4]) : v.pack),
         row('誰可以進來', v.open ? '知道網址的人都可以' : '名單上的人，想加入要找主人')));
@@ -476,7 +501,9 @@ function statusPage(name) {
   };
   page.replaceChildren(box);
   load();
-  every(20, load);
+  // 快要變的時候問勤一點，平常 20 秒一次
+  let n = 0;
+  every(5, () => { if (++n % 4 === 0 || soon) load(); });
 }
 
 function remove(v) {
@@ -531,7 +558,7 @@ function sure(title, text, yes) {
 }
 
 // ---- 管理
-const DID = { upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
+const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', delete: '刪除', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };

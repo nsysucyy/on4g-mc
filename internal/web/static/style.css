@@ -125,6 +125,8 @@ fieldset { border: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
 .pitch .btn { background: #fff; color: #4a2f1b; }
 
 /* 狀態頁 */
+.clock { position: relative; width: max-content; margin: -44px 10px 10px auto; display: flex; align-items: baseline; gap: 8px; padding: 3px 10px; border-radius: 2px; background: var(--stone); color: var(--on-stone); font-size: 13px; }
+.clock [role=timer], .now .big { font: 24px/1.35 var(--px); font-variant-numeric: tabular-nums; } .clock [role=timer] { font-size: 18px; min-width: 3em; text-align: right; }
 .now { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; } .now b { font: 24px/1.35 var(--px); }
 .chart { display: grid; gap: 6px; } .chart .read { font-variant-numeric: tabular-nums; }
 .chart .top { color: var(--dim); font-size: 14px; border-bottom: 1px solid var(--line); } .chart .ends { display: flex; justify-content: space-between; color: var(--dim); font-size: 14px; }

@@ -65,7 +65,12 @@ type Status struct {
 	Check      string   `json:"check"` // 上次每 5 分鐘的連線測試：ok、fail；空的是沒有測
 	CheckMS    int      `json:"check_ms"`
 	CheckedAt  int64    `json:"checked_at"`
-	Asleep     bool     `json:"asleep"` // 太久沒人玩，自動關機的
+	Asleep     bool     `json:"asleep"`   // 太久沒人玩，自動關機的
+	SleepAt    int64    `json:"sleep_at"` // 一直沒人的話，什麼時候休眠；0 是不會
+	ReadyAt    int64    `json:"ready_at"` // 正在開機，估計什麼時候好
+	Clock      int      `json:"clock"`    // 遊戲裡的時間（0–23999，0 是早上六點），在 ClockAt 問到的
+	ClockAt    int64    `json:"clock_at"` // 0 是不知道
+	ClockRuns  bool     `json:"clock_runs"`
 	Bundle     *Bundle  `json:"bundle"` // 打包下載；沒打包過是 null
 }
 

@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,6 +53,7 @@ type Config struct {
 	Ping   func(ctx context.Context, addr, host string) (online, max int, err error) // 像遊戲的多人清單一樣問；沒設就不問
 	Router string                                                                    // 玩家連進來的分流器，每 5 分鐘從這裡測一次；空的就不測
 	Retry  time.Duration                                                             // 測試失敗後，隔多久再試一次
+	Waker  string                                                                    // 休眠的伺服器，網址改指到這裡（mcweb 的門口）；空的就不改
 	Idle   time.Duration                                                             // 這麼久沒人在線就自動關機；0 是不關
 }
 
@@ -61,6 +63,8 @@ type record struct {
 	Installed bool        `json:"installed"` // 至少成功開起來過一次
 	Halted    bool        `json:"halted"`    // 是使用者自己關的
 	Slept     bool        `json:"slept"`     // 太久沒人玩，自動關機的
+	Waking    bool        `json:"waking"`    // 從休眠叫醒，還沒開好
+	Boot      int         `json:"boot"`      // 上次開機花幾秒，給頁面倒數用
 	Drop      bool        `json:"drop"`      // 建立或刪除做到一半；下次啟動時清掉
 	Tries     int         `json:"tries"`     // 失敗後自動重試了幾次
 	Stale     bool        `json:"stale"`     // 設定改過，下次開機要重建容器
@@ -76,6 +80,13 @@ type usage struct {
 	asked       time.Time // 上次問幾個人在玩
 	empty       time.Time // 從什麼時候開始沒人在線；有人在就是零
 	check       string    // 上次連線測試的結果
+	boot        int64     // 看到它正在開機，這是開始的時間
+	clock       int       // 遊戲裡的時間
+	clockAt     int64     // 什麼時候問到的；0 是不知道
+	clockRuns   bool
+	clockTry    time.Time // 上次對時
+	clockMiss   int       // 連續幾次沒問到
+	clockEmpty  bool      // 上次對時的時候有沒有人在玩
 	ms          int
 	checked     int64
 }
@@ -165,6 +176,9 @@ func (a *Agent) writeRoutes() error {
 			continue
 		}
 		m[r.Server.Name] = r.IP + ":25565"
+		if a.cfg.Waker != "" && (r.Slept || r.Waking) {
+			m[r.Server.Name] = a.cfg.Waker
+		}
 	}
 	if err := routes.Write(a.cfg.Routes, m); err != nil {
 		return err
@@ -367,6 +381,7 @@ func (a *Agent) start(ctx context.Context, r *record) error {
 	if err := a.d.Start(ctx, id); err != nil {
 		return err
 	}
+	r.Waking = r.Waking || r.Slept
 	r.Halted, r.Slept = false, false
 	r.rev++
 	return a.save()
@@ -425,8 +440,11 @@ func (a *Agent) halt(id string, again, slept bool) error {
 		delete(a.hold, id)
 		r.rev++
 		if err == nil {
-			r.Halted, r.Slept = true, slept
-			err = a.save()
+			door := r.Slept || r.Waking
+			r.Halted, r.Slept, r.Waking = true, slept, false
+			if err = a.save(); err == nil && door != slept {
+				err = a.writeRoutes()
+			}
 		}
 		if err == nil && again {
 			r.Tries = 0
@@ -500,6 +518,7 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 			st.StartedAt, st.MemUsedMB, st.CPUPercent = i.StartedAt, use.MemMB, use.CPU
 			st.NetRx, st.NetTx = use.Rx, use.Tx
 			st.Online, st.MaxPlayers = use.online, use.max
+			st.Clock, st.ClockAt, st.ClockRuns = use.clock, use.clockAt, use.clockRuns
 		}
 		retry = false
 		switch {
@@ -524,6 +543,12 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		a.mu.Lock()
 		same := a.recs[id] == p && p.rev == r.rev && a.busy[id] == busy
 		st.Asleep = st.State == "stopped" && p.Slept
+		if st.State == "running" && a.cfg.Idle > 0 && !use.empty.IsZero() {
+			st.SleepAt = use.empty.Add(a.cfg.Idle).Unix()
+		}
+		if st.State == "starting" && st.StartedAt > 0 {
+			st.ReadyAt = st.StartedAt + int64(p.bootTime())
+		}
 		if same && st.State == "running" && !p.Installed {
 			p.Installed = true
 			err = a.save()
@@ -533,6 +558,17 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 			return st, retry, true, err
 		}
 	}
+}
+
+// bootTime 估計開機要幾秒：上次量到的，沒量過就抓個大概。
+func (r *record) bootTime() int {
+	switch {
+	case r.Boot > 0:
+		return r.Boot
+	case r.Server.Pack != "":
+		return 180
+	}
+	return 60
 }
 
 func (a *Agent) statuses(ctx context.Context) (map[string]spec.Status, []string, error) {
@@ -741,18 +777,41 @@ func (a *Agent) ask(ctx context.Context, id string, st spec.Status) {
 	running, now := st.State == "running", a.now()
 	a.mu.Lock()
 	r, u := a.recs[id], a.use[id]
+	if r != nil && running && r.Waking { // 叫醒的開好了，網址換回遊戲
+		r.Waking = false
+		if err := errors.Join(a.save(), a.writeRoutes()); err != nil {
+			log.Print(err)
+			r.Waking = true // 5 秒後再換一次，不然朋友會一直卡在門口
+		}
+	}
+	if r != nil && st.State == "starting" {
+		u.boot = st.StartedAt
+	} else if r != nil && running && u.boot != 0 {
+		if u.boot == st.StartedAt {
+			r.Boot = max(1, int(now.Unix()-u.boot))
+			if err := a.save(); err != nil {
+				log.Print(err)
+			}
+		}
+		u.boot = 0
+	}
+	if r != nil {
+		a.use[id] = u
+	}
 	if r == nil || a.cfg.Ping == nil {
 		a.mu.Unlock()
 		return
 	}
 	// 開得好好的卻當掉：不管是停在錯誤，還是正在自動重開，都算連不上
 	down := r.Installed && (st.State == "error" || st.State == "starting" && r.Tries > 0)
-	due := running && time.Since(u.asked) > 28*time.Second
+	over := a.cfg.Idle > 0 && !u.empty.IsZero() && now.Sub(u.empty) >= a.cfg.Idle // 倒數完了，馬上再確認一次
+	due := running && (over || time.Since(u.asked) > 28*time.Second)
 	if due {
 		u.asked = time.Now()
 	}
 	if !running {
 		u.asked, u.empty, u.online, u.max = time.Time{}, time.Time{}, 0, 0
+		u.clockTry, u.clockAt, u.clockMiss = time.Time{}, 0, 0
 		if !down {
 			u.check, u.checked = "", 0 // 沒開的時候不測，也不算連不上
 		}
@@ -772,7 +831,7 @@ func (a *Agent) ask(ctx context.Context, id string, st spec.Status) {
 	}
 	if due {
 		online, most, err := a.cfg.Ping(ctx, ip+":25565", "localhost")
-		sleep := false
+		sleep, clock := false, false
 		set(func(r *record, u *usage) {
 			u.online, u.max = online, most
 			if err == nil && !r.Answered {
@@ -790,7 +849,24 @@ func (a *Agent) ask(ctx context.Context, id string, st spec.Status) {
 			default:
 				sleep = a.cfg.Idle > 0 && now.Sub(u.empty) >= a.cfg.Idle && (a.job == nil || a.job.id != id)
 			}
+			// 每次對時遊戲都會在主控台印幾行，所以 5 分鐘才對一次；新版沒人在線一分鐘後時間會停，那時多對一次
+			paused := u.empty.Add(90 * time.Second)
+			clock = err == nil && !sleep && (now.Sub(u.clockTry) >= 5*time.Minute || u.clockEmpty != (online == 0) ||
+				online == 0 && u.clockTry.Before(paused) && !now.Before(paused))
+			if clock {
+				u.clockTry, u.clockEmpty = now, online == 0
+			}
 		})
+		if clock {
+			at, runs, ok := a.clock(ctx, id)
+			set(func(_ *record, u *usage) {
+				if u.clock, u.clockRuns, u.clockAt = at, runs, 0; ok {
+					u.clockAt, u.clockMiss = a.now().Unix(), 0
+				} else if u.clockMiss++; u.clockMiss <= 3 { // 剛開好很忙時會沒回答，下一輪再問；真的問不到的就別一直問
+					u.clockTry = time.Time{}
+				}
+			})
+		}
 		if sleep {
 			log.Printf("%s 太久沒人在線，自動關機", id)
 			if err := a.halt(id, false, true); err != nil {
@@ -819,6 +895,36 @@ func (a *Agent) ask(ctx context.Context, id string, st spec.Status) {
 			u.check, u.ms, u.checked = "fail", 0, now.Unix()
 		}
 	})
+}
+
+// 舊版：「The time is 6000」；26 版起：「Timeline minecraft:day is at 6000 tick(s)」
+var clockOld, clockNew = regexp.MustCompile(`(?i)\btime is (\d{1,12})\b`), regexp.MustCompile(`\bis at (\d{1,12}) tick`)
+
+// clock 問遊戲裡現在幾點。問兩次，才知道時間有沒有在走。
+func (a *Agent) clock(ctx context.Context, id string) (at int, runs, ok bool) {
+	ask := func() (int, bool) {
+		for _, q := range []struct {
+			line string
+			find *regexp.Regexp
+		}{{"time query daytime", clockOld}, {"time query day", clockNew}} {
+			out, err := a.d.Command(ctx, id, q.line)
+			if err != nil {
+				return 0, false
+			}
+			if m := q.find.FindStringSubmatch(out); m != nil {
+				n, _ := strconv.ParseInt(m[1], 10, 64)
+				return int(n % 24000), true
+			}
+		}
+		return 0, false
+	}
+	first, ok := ask()
+	if !ok {
+		return 0, false, false
+	}
+	time.Sleep(a.cfg.Retry)
+	at, ok = ask()
+	return at, ok && at != first, ok
 }
 
 // Run 在背景量用量、清垃圾桶，直到 ctx 結束。

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +29,8 @@ var ctx = context.Background()
 
 // fakeDock 記住每個容器的狀態，行為跟 Docker 一樣（沒建立就不能開）。
 type fakeDock struct {
-	lines      []string // 下過的指令
+	clock      func(line string) string // 回答遊戲時間
+	lines      []string                 // 下過的指令
 	made       []spec.Server
 	listed     string // 遊戲裡現在的名單
 	noRcon     bool
@@ -109,6 +111,9 @@ func (f *fakeDock) Command(_ context.Context, _, line string) (string, error) {
 	f.lines = append(f.lines, line)
 	if line == "whitelist list" {
 		return f.listed, nil
+	}
+	if strings.HasPrefix(line, "time query") && f.clock != nil {
+		return f.clock(line), nil
 	}
 	return "收到 " + line, nil
 }
@@ -1084,4 +1089,197 @@ func TestSleep(t *testing.T) {
 	w.a.cfg.Idle = 0
 	after(0, "running", false, "")
 	after(10*time.Hour, "running", false, "設成 0 就不休眠")
+}
+
+// awake 開好一台、量一次，回傳推進時間並重新量的函式。
+func (w *world) awake(t *testing.T, a spec.Server) (get func(time.Duration) spec.Status, up func()) {
+	t.Helper()
+	w.open(t)
+	must(t, w.a.Create(ctx, a))
+	now := time.Now()
+	get = func(d time.Duration) spec.Status {
+		t.Helper()
+		now = now.Add(d)
+		w.a.now = func() time.Time { return now }
+		w.a.mu.Lock()
+		u := w.a.use[a.ID]
+		u.asked = time.Time{} // 不等 30 秒
+		w.a.use[a.ID] = u
+		w.a.mu.Unlock()
+		w.a.Sample(ctx)
+		w.a.bg.Wait()
+		l, err := w.a.List(ctx)
+		must(t, err)
+		return l[a.ID]
+	}
+	up = func() {
+		t.Helper()
+		w.d.mu.Lock()
+		i := w.d.c[a.ID]
+		i.Health = "healthy"
+		w.d.c[a.ID] = i
+		w.d.mu.Unlock()
+	}
+	return
+}
+
+// 休眠時網址指到「門口」，有人按加入就能叫醒；開好才換回遊戲。
+func TestWake(t *testing.T) {
+	w := setup(t)
+	w.cfg.Idle, w.cfg.Waker = 20*time.Minute, "127.0.0.1:25571"
+	w.cfg.Ping = func(context.Context, string, string) (int, int, error) { return 0, 20, nil }
+	a := sv("a", "one", 2048)
+	get, up := w.awake(t, a)
+	at := func(want, why string) {
+		t.Helper()
+		if !strings.Contains(w.routes(), `"one.mc.onlte.com":"`+want+`"`) {
+			t.Errorf("%s：%s", why, w.routes())
+		}
+	}
+	const game, door = "10.231.0.10:25565", "127.0.0.1:25571"
+	must(t, w.a.Start(ctx, a.ID))
+	at(game, "第一次開，還沒休眠過")
+	up()
+	get(0)
+	if st := get(21 * time.Minute); !st.Asleep {
+		t.Fatalf("%+v", st)
+	}
+	at(door, "休眠")
+	w.open(t)
+	at(door, "主機程式重開也要記得")
+	must(t, w.a.Start(ctx, a.ID))
+	if st := get(0); st.State != "starting" || st.Asleep {
+		t.Errorf("%+v", st)
+	}
+	at(door, "還在開機，門口要請他等")
+	w.open(t)
+	at(door, "開機途中主機程式重開")
+	up()
+	if st := get(0); st.State != "running" {
+		t.Errorf("%+v", st)
+	}
+	at(game, "開好了")
+	get(21 * time.Minute)
+	get(21 * time.Minute)
+	at(door, "又休眠")
+	must(t, w.a.Stop(ctx, a.ID))
+	w.a.bg.Wait()
+	if st := get(0); st.State != "stopped" || st.Asleep {
+		t.Errorf("主人按關機就是真的關機 %+v", st)
+	}
+	at(game, "主人關機後不能被叫醒")
+}
+
+// 頁面倒數用的時間：什麼時候會休眠、什麼時候會開好。
+func TestCountdown(t *testing.T) {
+	w := setup(t)
+	online := 1
+	w.cfg.Idle = 20 * time.Minute
+	w.cfg.Ping = func(context.Context, string, string) (int, int, error) { return online, 20, nil }
+	a := sv("a", "one", 2048)
+	get, up := w.awake(t, a)
+	must(t, w.a.Start(ctx, a.ID))
+	if st := get(0); st.State != "installing" || st.ReadyAt != 0 {
+		t.Errorf("第一次安裝沒辦法估 %+v", st)
+	}
+	up()
+	if st := get(0); st.SleepAt != 0 {
+		t.Errorf("有人在玩不倒數 %+v", st)
+	}
+	online = 0
+	st := get(time.Minute)
+	if d := st.SleepAt - w.a.now().Unix(); d != 1200 {
+		t.Errorf("剛走光，還有 20 分鐘：%d", d)
+	}
+	if again := get(5 * time.Minute); again.SleepAt != st.SleepAt {
+		t.Error("時間不能跳動")
+	}
+	get(20 * time.Minute)
+	must(t, w.a.Start(ctx, a.ID))
+	st = get(0)
+	if st.ReadyAt-st.StartedAt != 60 || st.SleepAt != 0 {
+		t.Errorf("還沒量過，先用預設 %+v", st)
+	}
+	up()
+	w.a.now = func() time.Time { return time.Unix(st.StartedAt+37, 0) }
+	w.a.Sample(ctx)
+	must(t, w.a.Stop(ctx, a.ID))
+	w.a.bg.Wait()
+	w.open(t)
+	must(t, w.a.Start(ctx, a.ID))
+	if st := get(0); st.ReadyAt-st.StartedAt != 37 {
+		t.Errorf("要用上次花的時間：%d", st.ReadyAt-st.StartedAt)
+	}
+}
+
+// 頁面的天色跟著遊戲：問得到就給時間，也要知道時間有沒有在走。
+func TestClock(t *testing.T) {
+	for name, c := range map[string]struct {
+		say  func(n int, line string) string
+		want int
+		runs bool
+		ok   bool
+	}{
+		"一般":  {func(n int, _ string) string { return fmt.Sprintf("The time is %d", 24000+500+n*100) }, 700, true, true},
+		"很舊":  {func(n int, _ string) string { return fmt.Sprintf("Time is %d", 500+n*100) }, 700, true, true},
+		"停住了": {func(int, string) string { return "The time is 18000" }, 18000, false, true},
+		"最新版": {func(n int, line string) string {
+			if line != "time query day" {
+				return "Can't find element 'minecraft:daytime' of type 'minecraft:timeline'...ry daytime<--[HERE]"
+			}
+			return fmt.Sprintf("Timeline minecraft:day is at %d tick(s)", 90+n)
+		}, 94, true, true},
+		"看不懂":  {func(int, string) string { return "Unknown command 1.21" }, 0, false, false},
+		"亂回很大": {func(int, string) string { return "The time is 99999999999999999999999" }, 0, false, false},
+	} {
+		w := setup(t)
+		w.cfg.Retry = time.Millisecond
+		w.cfg.Ping = func(context.Context, string, string) (int, int, error) { return 0, 20, nil }
+		n := 0
+		w.d.clock = func(line string) string { n++; return c.say(n, line) }
+		a := sv("a", "one", 2048)
+		get, up := w.awake(t, a)
+		must(t, w.a.Start(ctx, a.ID))
+		up()
+		st := get(0)
+		if st.Clock != c.want || st.ClockRuns != c.runs || (st.ClockAt != 0) != c.ok || c.ok && st.ClockAt != w.a.now().Unix() {
+			t.Errorf("%s：%d %v %d", name, st.Clock, st.ClockRuns, st.ClockAt)
+		}
+		for range 3 { // 沒問到會多試幾次，之後就照平常的間隔
+			if !c.ok {
+				get(30 * time.Second)
+			}
+		}
+		before := n
+		if get(30 * time.Second); n != before {
+			t.Errorf("%s：不用一直問，會洗版主控台", name)
+		}
+		if get(5 * time.Minute); n == before {
+			t.Errorf("%s：每 5 分鐘要對時一次", name)
+		}
+	}
+}
+
+// 剛開好時很忙，偶爾會沒回答：不要等 5 分鐘才再問。
+func TestClockRetry(t *testing.T) {
+	w := setup(t)
+	w.cfg.Retry = time.Millisecond
+	w.cfg.Ping = func(context.Context, string, string) (int, int, error) { return 0, 20, nil }
+	n := 0
+	w.d.clock = func(string) string {
+		if n++; n == 2 || n == 3 { // 第一次問到，隔一下再問就沒回答
+			return ""
+		}
+		return fmt.Sprintf("The time is %d", 100*n)
+	}
+	a := sv("a", "one", 2048)
+	get, up := w.awake(t, a)
+	must(t, w.a.Start(ctx, a.ID))
+	up()
+	if st := get(0); st.ClockAt != 0 || st.ClockRuns {
+		t.Errorf("還不知道 %+v", st)
+	}
+	if st := get(30 * time.Second); st.ClockAt == 0 {
+		t.Error("下一輪就要問到")
+	}
 }

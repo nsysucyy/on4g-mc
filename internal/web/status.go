@@ -12,7 +12,7 @@ import (
 
 const fresh = 3 * time.Minute // 超過這麼久沒量到，就說不知道
 
-// Sample 記下每台現在有沒有開、幾個人在玩。公開頁只看這裡記的，不會每次都去問主機。
+// Sample 記下每台現在有沒有開、幾個人在玩，給公開頁的圖表用。
 func (s *Web) Sample(ctx context.Context, now time.Time) bool {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Wait)
 	defer cancel()
@@ -21,7 +21,7 @@ func (s *Web) Sample(ctx context.Context, now time.Time) bool {
 		return false // 連不到主機時不記，才不會看起來像關機
 	}
 	s.mu.Lock()
-	s.last, s.lastAt = st, now
+	s.last, s.lastAt, s.tried = st, now, time.Now()
 	s.mu.Unlock()
 	for id, v := range st {
 		if err := s.db.AddSample(id, now, v); err != nil {
@@ -56,17 +56,10 @@ func (s *Web) status(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.mu.Lock()
-	v, at := s.last[sv.ID], s.lastAt
-	s.mu.Unlock()
-	if now.Sub(at) > fresh || v.State == "" {
-		v = spec.Status{State: "unknown"}
-	}
-	if u, err := s.db.User(sv.Owner); err != nil || u.Status == "suspended" {
-		v = spec.Status{State: "stopped"}
-	}
+	v := s.current(r.Context(), sv)
 	s.json(w, 200, map[string]any{"name": sv.Name, "address": sv.Name + routes.Domain, "kind": sv.Kind, "pack": sv.Pack,
-		"version": sv.Version, "open": sv.Open, "state": shown(v), "started_at": v.StartedAt,
+		"version": sv.Version, "open": sv.Open, "state": v.State, "started_at": v.StartedAt, "sleep_at": v.SleepAt, "ready_at": v.ReadyAt,
+		"clock": v.Clock, "clock_at": v.ClockAt, "clock_runs": v.ClockRuns,
 		"online": v.Online, "max": v.MaxPlayers, "check": v.Check, "check_ms": v.CheckMS, "checked_at": v.CheckedAt, "avg_ms": h.AvgMS, "hours": h.Hours, "days": h.Days})
 }
 
