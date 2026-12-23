@@ -2,13 +2,18 @@
 """全程實測：假的 SSO＋真的 mcweb、mcagent、mc-router、Docker。
 從網頁 API 申請、核准、同時開三台，再像遊戲一樣用不同網址查狀態。
 在測試機用 root 跑（正式主機不要跑），要先跑過 deploy/install.sh。約 3～6 分鐘。
+加參數 packs 改測模組包（Modrinth、CurseForge、NeoForge），要下載比較久。
 """
-import http.server, json, os, pathlib, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import http.server, json, os, pathlib, re, shlex, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 BIN, O = pathlib.Path(__file__).parent.parent / "bin", "/opt/on4g-mc"
 if subprocess.run(["systemctl", "is-active", "-q", "on4g-mcagent"]).returncode == 0:
     sys.exit("這台有正式服務在跑，不能測")
-SERVERS = [("fab-one", "fabric", "1.20.1"), ("old-forge", "forge", "1.12.2"), ("newest", "vanilla", "26.4.1")]
+PACKS = sys.argv[1:] == ["packs"]  # 模組包另外測，下載比較久
+SERVERS = [("fab-one", "fabric", "1.20.1", ""), ("old-forge", "forge", "1.12.2", ""), ("newest", "vanilla", "26.4.1", "")] if not PACKS else [
+    ("neo", "neoforge", "1.21.1", ""), ("modrinth", "modrinth", "1.20.1", "https://modrinth.com/modpack/adrenaserver"),
+    ("curse", "curseforge", "1.20.1", "https://www.curseforge.com/minecraft/modpacks/all-the-mods-9")]
+MEM = {"neo": 2048, "curse": 6144}
 d = pathlib.Path(tempfile.mkdtemp(prefix="mce2e-", dir="/var/tmp"))
 d.chmod(0o755)
 for x in ("web", "outbox", "routes"):
@@ -34,8 +39,12 @@ class SSO(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
 
-threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 18088), SSO).serve_forever, daemon=True).start()
-procs = []
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 18188), SSO).serve_forever, daemon=True).start()
+procs, ids = [], {}
+for port in (25570, 18113):
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", port)) == 0:
+            sys.exit(f"{port} 有別的程式在用，上次可能沒收乾淨")
 
 
 def spawn(name, *cmd, **env):
@@ -44,8 +53,8 @@ def spawn(name, *cmd, **env):
 
 
 def api(who, path, body=None):
-    r = urllib.request.Request("http://127.0.0.1:18013" + path, None if body is None else json.dumps(body).encode(),
-                               {"Cookie": "on4g_sso=" + who, "Origin": "http://127.0.0.1:18013"})
+    r = urllib.request.Request("http://127.0.0.1:18113" + path, None if body is None else json.dumps(body).encode(),
+                               {"Cookie": "on4g_sso=" + who, "Origin": "http://127.0.0.1:18113"})
     try:
         return 200, json.load(urllib.request.urlopen(r, timeout=120))
     except urllib.error.HTTPError as e:
@@ -87,22 +96,23 @@ def ping(host):
 
 
 try:
-    subprocess.run([O + "/firewall.sh"], check=True)
-    router = spawn("router", O + "/mc-router", "-port", "25570", "-routes-config", d / "routes/routes.json")
-    spawn("agent", BIN / "mcagent", MC_ROOT=d / "agent", MC_POOL_MB=10240, MC_ROUTES=d / "routes/routes.json", MC_RELOAD=f"kill -HUP {router.pid}", MC_SOCK=d / "a.sock")
+    subprocess.run([pathlib.Path(__file__).parent.parent / "deploy/firewall.sh"], check=True, env=os.environ | {"MC_PUBLIC_IP": "203.0.113.9"})
+    unit = (pathlib.Path(__file__).parent.parent / "deploy/on4g-mc-router.service").read_text()
+    cmd = re.search(r"ExecStart=(.*)", unit)[1].replace("/var/lib/on4g-mc/routes", str(d / "routes"))  # 跟正式的指令一樣
+    router = spawn("router", *shlex.split(cmd))
+    spawn("agent", BIN / "mcagent", MC_ROOT=d / "agent", MC_POOL_MB=11264, MC_ROUTES=d / "routes/routes.json", MC_RELOAD=f"kill -HUP {router.pid}", MC_SOCK=d / "a.sock")
     time.sleep(2)
-    spawn("web", "setpriv", "--reuid=onmc", "--regid=onmc", "--init-groups", "--no-new-privs", BIN / "mcweb", MC_BIND="127.0.0.1:18013", MC_DB=d / "web/mc.sqlite",
-          MC_OUTBOX=d / "outbox", MC_SOCK=d / "a.sock", MC_ORIGIN="http://127.0.0.1:18013", SSO_ME_URL="http://127.0.0.1:18088/")
+    spawn("web", "setpriv", "--reuid=onmc", "--regid=onmc", "--init-groups", "--no-new-privs", BIN / "mcweb", MC_BIND="127.0.0.1:18113", MC_DB=d / "web/mc.sqlite",
+          MC_OUTBOX=d / "outbox", MC_SOCK=d / "a.sock", MC_ORIGIN="http://127.0.0.1:18113", SSO_ME_URL="http://127.0.0.1:18188/")
     time.sleep(1.5)
     check(api("amy", "/api/apply", {"want": "測試", "need": "", "people": 3})[0] == 200, "申請")
-    check(api("boss", "/api/admin/users/amy/approve", {"quota": {"servers": 3, "mem_mb": 9216, "disk_gb": 15, "cpu": 4}})[0] == 200, "核准")
-    ids = {}
-    for name, kind, version in SERVERS:
-        c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": "", "mem_mb": 3072, "disk_gb": 5, "cpu": 1, "players": ["Notch"], "eula": True})
+    check(api("boss", "/api/admin/users/amy/approve", {"quota": {"servers": 3, "mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "核准")
+    for name, kind, version, pack in SERVERS:
+        c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": pack, "mem_mb": MEM.get(name, 3072), "disk_gb": 5, "cpu": 2 if name == "curse" else 1, "players": ["Notch"], "eula": True})
         check(c == 200 and not r["notice"], f"建立 {name} {r}")
         ids[name] = r.get("id")
     left = set(ids)
-    while left and time.time() - t0 < 480:
+    while left and time.time() - t0 < (1500 if PACKS else 480):
         time.sleep(3)
         for v in api("amy", "/api/servers")[1]["servers"]:
             if v["name"] in left and v["state"] in ("running", "error"):
@@ -112,6 +122,13 @@ try:
     for name in ids:
         got = ping(name + ".mc.onlte.com")
         check(got == name, f"{name}.mc.onlte.com 連到 {got}")
+    idle = [socket.create_connection(("127.0.0.1", 25570)) for _ in range(12)]  # 有人掃 port
+    t = time.time()
+    check(ping(name + ".mc.onlte.com") == name and time.time() - t < 2, f"旁邊有 12 個閒置連線，照樣馬上連到（{time.time() - t:.1f} 秒）")
+    [s.close() for s in idle]
+    for name, i in ids.items():
+        w = subprocess.run(["docker", "exec", "mc-" + i, "sh", "-c", "touch /var/tmp/x || touch /home/minecraft/x"], capture_output=True)
+        check(w.returncode != 0, f"{name} 寫不到主機硬碟")
     check(ping("nobody.mc.onlte.com") is None, "沒有的網址連不到任何一台")
     for name, i in ids.items():
         c, r = api("amy", f"/api/servers/{i}/command", {"line": "list"})
@@ -125,12 +142,14 @@ try:
     check(api("amy", f"/api/servers/{ids[first]}")[1]["state"] == "stopped" and ping(first + ".mc.onlte.com") is None, "關機後連不到")
     check(ping(rest[0] + ".mc.onlte.com") == rest[0], "別台不受影響")
 finally:
-    for i in locals().get("ids", {}).values():
-        i and api("amy", f"/api/servers/{i}/delete", {"name": next(n for n, x in ids.items() if x == i)})
-    left = [v for v in (api("amy", "/api/servers")[1].get("servers", []) if procs else [])]
-    check(not left and ping("newest.mc.onlte.com") is None, "刪除後網址失效")
-    for p in reversed(procs):
-        p.terminate(); p.wait(20)
-    print("紀錄在", d)
+    try:
+        t = time.time()
+        for n, i in ids.items():
+            i and api("amy", f"/api/servers/{i}/delete", {"name": n})
+        check(not api("amy", "/api/servers")[1].get("servers") and ping(name + ".mc.onlte.com") is None, f"刪除後網址失效（刪除花了 {time.time() - t:.0f} 秒）")
+    finally:  # 前面怎麼壞，自己開的程式都要收掉
+        for p in reversed(procs):
+            p.terminate(); p.wait(200)
+        print("紀錄在", d)
 print("全部通過" if not bad else f"{bad} 項沒過")
 sys.exit(bool(bad))

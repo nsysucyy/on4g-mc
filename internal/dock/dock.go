@@ -39,10 +39,13 @@ type Info struct {
 	StartedAt, FinishedAt int64
 }
 
-type Client struct{ http *http.Client }
+type Client struct {
+	http        *http.Client
+	quick, slow time.Duration // Docker 卡住時最多等多久：查詢用 quick，會動到容器的用 slow
+}
 
 func New(sock string) *Client {
-	return &Client{&http.Client{Transport: &http.Transport{
+	return &Client{quick: 10 * time.Second, slow: 2 * time.Minute, http: &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", sock)
@@ -107,14 +110,20 @@ func (c *Client) call(ctx context.Context, method, path string, body, out any) e
 	return err
 }
 
+func (c *Client) within(ctx context.Context, d time.Duration, method, path string, body, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	return c.call(ctx, method, path, body, out)
+}
+
 func name(id string) string { return "mc-" + id }
 
 func (c *Client) EnsureNetwork(ctx context.Context) error {
-	err := c.call(ctx, "GET", "/networks/"+Network, nil, nil)
+	err := c.within(ctx, c.slow, "GET", "/networks/"+Network, nil, nil)
 	if !is(err, 404) {
 		return err
 	}
-	return c.call(ctx, "POST", "/networks/create", map[string]any{
+	return c.within(ctx, c.slow, "POST", "/networks/create", map[string]any{
 		"Name": Network, "Driver": "bridge", "EnableIPv6": false,
 		"IPAM": map[string]any{"Config": []any{map[string]any{"Subnet": Subnet, "Gateway": Gateway}}},
 		"Options": map[string]string{
@@ -135,18 +144,22 @@ func ContainerJSON(sv spec.Server, ip, dataDir string) map[string]any {
 		"Labels":      map[string]string{label: sv.ID},
 		"StopTimeout": 90,
 		"HostConfig": map[string]any{
-			"Binds":         []string{dataDir + ":/data"},
-			"NetworkMode":   Network,
-			"Dns":           []string{"1.1.1.1", "8.8.8.8"}, // 內網 DNS 會被防火牆擋
-			"Memory":        mem,
-			"MemorySwap":    mem,
-			"NanoCpus":      int64(sv.CPU * 1e9),
-			"CpuShares":     256,
-			"PidsLimit":     2048,
-			"CapDrop":       []string{"ALL"},
-			"SecurityOpt":   []string{"no-new-privileges"},
-			"RestartPolicy": map[string]any{"Name": "on-failure", "MaximumRetryCount": 2},
-			"LogConfig":     map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": "10m", "max-file": "3"}},
+			"Binds":       []string{dataDir + ":/data"},
+			"NetworkMode": Network,
+			"Dns":         []string{"1.1.1.1", "8.8.8.8"}, // 內網 DNS 會被防火牆擋
+			// 只有 /data（固定大小）和 /tmp（算進自己的記憶體）能寫，不然模組可以寫滿整台主機的硬碟。
+			// exec：有些模組會把原生函式庫解到 /tmp 執行
+			"ReadonlyRootfs": true,
+			"Tmpfs":          map[string]string{"/tmp": "rw,exec,nosuid,nodev,size=1g,mode=1777"},
+			"Memory":         mem,
+			"MemorySwap":     mem,
+			"NanoCpus":       int64(sv.CPU * 1e9),
+			"CpuShares":      256,
+			"PidsLimit":      2048,
+			"CapDrop":        []string{"ALL"},
+			"SecurityOpt":    []string{"no-new-privileges"},
+			"RestartPolicy":  map[string]string{"Name": "no"}, // 由 mcagent 重試：Docker 自己重開時，硬碟可能還沒掛上
+			"LogConfig":      map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": "10m", "max-file": "3"}},
 		},
 		"NetworkingConfig": map[string]any{"EndpointsConfig": map[string]any{
 			Network: map[string]any{"IPAMConfig": map[string]string{"IPv4Address": ip}},
@@ -157,14 +170,14 @@ func ContainerJSON(sv spec.Server, ip, dataDir string) map[string]any {
 func (c *Client) Create(ctx context.Context, sv spec.Server, ip, dataDir string) error {
 	body := ContainerJSON(sv, ip, dataDir)
 	path := "/containers/create?name=" + name(sv.ID)
-	err := c.call(ctx, "POST", path, body, nil)
+	err := c.within(ctx, c.slow, "POST", path, body, nil)
 	if !is(err, 404) {
 		return err
 	}
 	if err := c.Pull(ctx, body["Image"].(string)); err != nil {
 		return err
 	}
-	return c.call(ctx, "POST", path, body, nil)
+	return c.within(ctx, c.slow, "POST", path, body, nil)
 }
 
 // Pull 下載映像檔。Docker 就算失敗也回 200，錯誤寫在內容裡。
@@ -188,16 +201,16 @@ func (c *Client) Pull(ctx context.Context, ref string) error {
 }
 
 func (c *Client) Start(ctx context.Context, id string) error {
-	return c.call(ctx, "POST", "/containers/"+name(id)+"/start", nil, nil)
+	return c.within(ctx, c.slow, "POST", "/containers/"+name(id)+"/start", nil, nil)
 }
 
 // Stop 讓遊戲存檔後關機，最多等 90 秒。
 func (c *Client) Stop(ctx context.Context, id string) error {
-	return c.call(ctx, "POST", "/containers/"+name(id)+"/stop?t=90", nil, nil)
+	return c.within(ctx, c.slow, "POST", "/containers/"+name(id)+"/stop?t=90", nil, nil)
 }
 
 func (c *Client) Remove(ctx context.Context, id string) error {
-	err := c.call(ctx, "DELETE", "/containers/"+name(id)+"?force=true&v=true", nil, nil)
+	err := c.within(ctx, c.slow, "DELETE", "/containers/"+name(id)+"?force=true&v=true", nil, nil)
 	if is(err, 404) {
 		return nil
 	}
@@ -214,7 +227,7 @@ func (c *Client) Inspect(ctx context.Context, id string) (Info, error) {
 			Health                *struct{ Status string }
 		}
 	}
-	err := c.call(ctx, "GET", "/containers/"+name(id)+"/json", nil, &r)
+	err := c.within(ctx, c.quick, "GET", "/containers/"+name(id)+"/json", nil, &r)
 	if is(err, 404) {
 		return Info{}, nil
 	}
@@ -231,33 +244,24 @@ func (c *Client) Inspect(ctx context.Context, id string) (Info, error) {
 
 func unix(t time.Time) int64 { return max(t.Unix(), 0) } // 沒開過時 Docker 給西元 1 年
 
-func (c *Client) IDs(ctx context.Context) ([]string, error) {
-	var l []struct{ Labels map[string]string }
-	q := url.Values{"all": {"true"}, "filters": {`{"label":["` + label + `"]}`}}
-	if err := c.call(ctx, "GET", "/containers/json?"+q.Encode(), nil, &l); err != nil {
-		return nil, err
-	}
-	ids := []string{}
-	for _, x := range l {
-		ids = append(ids, x.Labels[label])
-	}
-	return ids, nil
-}
-
 func (c *Client) Logs(ctx context.Context, id string, tail int, follow bool) (io.ReadCloser, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(c.quick, cancel) // 只限制接上的時間，接上後可以一直開著
 	resp, err := c.do(ctx, "GET", fmt.Sprintf("/containers/%s/logs?stdout=true&stderr=true&tail=%d&follow=%s",
 		name(id), tail, strconv.FormatBool(follow)), nil)
+	timer.Stop()
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	return &demux{r: resp.Body, c: resp.Body}, nil
+	return &demux{r: resp.Body, close: func() error { cancel(); return resp.Body.Close() }}, nil
 }
 
 // demux 拆掉 Docker 在每段輸出前加的 8 個位元組標頭。
 type demux struct {
-	r    io.Reader
-	c    io.Closer
-	left uint32
+	r     io.Reader
+	close func() error
+	left  uint32
 }
 
 func (d *demux) Read(p []byte) (int, error) {
@@ -276,7 +280,7 @@ func (d *demux) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (d *demux) Close() error { return d.c.Close() }
+func (d *demux) Close() error { return d.close() }
 
 // commandArgs 把整行當成一個參數交給 rcon-cli，不經過 shell。
 func commandArgs(line string) ([]string, error) {
@@ -363,7 +367,7 @@ func (s stats) usage() (memMB int, cpu float64) {
 // Stats 的 CPU 是「一顆核心＝100%」。Docker 要取兩次樣，大約花一秒。
 func (c *Client) Stats(ctx context.Context, id string) (memMB int, cpu float64, err error) {
 	var s stats
-	err = c.call(ctx, "GET", "/containers/"+name(id)+"/stats?stream=false", nil, &s)
+	err = c.within(ctx, c.quick, "GET", "/containers/"+name(id)+"/stats?stream=false", nil, &s)
 	memMB, cpu = s.usage()
 	return
 }

@@ -14,13 +14,13 @@
 | `mailer.py` | 臨時帳號 | 寄 outbox 裡的信。寄信密碼只有它看得到 |
 | `firewall.sh` | root，開機跑一次 | 遊戲容器碰不到主機、內網、別台伺服器，也不能寄信。它失敗時 `mcagent` 不會啟動 |
 
-每台伺服器是一個 `itzg/minecraft-server` 容器：非 root（9500）、沒有任何特權、固定的記憶體／CPU／硬碟（各自的 ext4 映像檔）。
+每台伺服器是一個 `itzg/minecraft-server` 容器：非 root（9500）、沒有任何特權、固定的記憶體／CPU／硬碟（各自的 ext4 映像檔）。除了 `/data` 和 `/tmp`（算進自己的記憶體）都不能寫。失敗時由 `mcagent` 自動再試兩次；主機重開後不會自己開，要使用者按開機。
 
 資料在 `/var/lib/on4g-mc`：`web/`（資料庫）、`agent/data`（各台檔案）、`agent/trash`（刪除後留 7 天）、`backup/`（每次部署前的資料庫）。
 
 ## 設定
 
-`/etc/on4g-mc.env` 要有 `MC_POOL_MB=數字`：全部遊戲伺服器加起來最多用多少記憶體，沒設就不會啟動。寄信共用 `/etc/on4g-health.env`。
+`/etc/on4g-mc.env` 要有 `MC_POOL_MB=數字`：全部遊戲伺服器加起來最多用多少記憶體，沒設就不會啟動。還要有 `MC_PUBLIC_IP=家裡的固定 IP`：防火牆用它擋住「從容器連自己家的公開 IP、繞回路由器內網那一側」。寄信共用 `/etc/on4g-health.env`。
 
 ## 部署
 
@@ -39,6 +39,7 @@
 | `node tests/ui.js 手機`、`node tests/ui.js 電腦` | 畫面（自己開示範站，不用 Docker） | 有 Playwright 的地方 |
 | `go test -tags live ./internal/dock ./internal/disk` | 真的容器和硬碟上限 | 測試機，root |
 | `python3 tests/e2e.py` | 從申請到三台同時連線 | 測試機，root |
+| `python3 tests/e2e.py packs` | 真的模組包：Modrinth、CurseForge（All the Mods 9）、NeoForge，約 9 分鐘、要 11 GB 記憶體 | 測試機，root |
 | `tests/isolation.sh` | 容器碰不到不該碰的 | 測試機和 NUC，root |
 
 Claude 雲端容器要先跑 `tests/cloud-image.sh java8 java17 java21 java25`（只有那裡需要）。

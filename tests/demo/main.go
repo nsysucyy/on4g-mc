@@ -171,5 +171,5 @@ func main() {
 		addr = os.Args[1]
 	}
 	log.Fatal(http.ListenAndServe(addr, web.New(web.Config{Origin: "http://" + addr, Allow: []string{"127.0.0.1"},
-		Outbox: dir, Recheck: 2 * time.Second}, db, &fake{m: map[string]*box{}}, cookie{})))
+		Outbox: dir, Recheck: 2 * time.Second, Wait: 10 * time.Second}, db, &fake{m: map[string]*box{}}, cookie{})))
 }

@@ -2,12 +2,16 @@ package dock
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"net"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"on4g-mc/internal/spec"
 )
@@ -39,22 +43,24 @@ func get(t *testing.T, m map[string]any, path string) any {
 func TestContainerJSON(t *testing.T) {
 	m := ContainerJSON(server(), "10.231.0.10", "/srv/data/0123456789ab")
 	for path, want := range map[string]string{
-		"Image":                    `"itzg/minecraft-server:2026.12.1-java17"`,
-		"User":                     `"9500:9500"`,
-		"Labels/on4g-mc.id":        `"0123456789ab"`,
-		"StopTimeout":              `90`,
-		"HostConfig/Memory":        `6442450944`,
-		"HostConfig/MemorySwap":    `6442450944`,
-		"HostConfig/NanoCpus":      `1500000000`,
-		"HostConfig/CpuShares":     `256`,
-		"HostConfig/PidsLimit":     `2048`,
-		"HostConfig/CapDrop":       `["ALL"]`,
-		"HostConfig/SecurityOpt":   `["no-new-privileges"]`,
-		"HostConfig/NetworkMode":   `"mcnet"`,
-		"HostConfig/Dns":           `["1.1.1.1","8.8.8.8"]`,
-		"HostConfig/Binds":         `["/srv/data/0123456789ab:/data"]`,
-		"HostConfig/RestartPolicy": `{"MaximumRetryCount":2,"Name":"on-failure"}`,
-		"HostConfig/LogConfig":     `{"Config":{"max-file":"3","max-size":"10m"},"Type":"json-file"}`,
+		"Image":                     `"itzg/minecraft-server:2026.12.1-java17"`,
+		"User":                      `"9500:9500"`,
+		"Labels/on4g-mc.id":         `"0123456789ab"`,
+		"StopTimeout":               `90`,
+		"HostConfig/Memory":         `6442450944`,
+		"HostConfig/MemorySwap":     `6442450944`,
+		"HostConfig/NanoCpus":       `1500000000`,
+		"HostConfig/CpuShares":      `256`,
+		"HostConfig/PidsLimit":      `2048`,
+		"HostConfig/CapDrop":        `["ALL"]`,
+		"HostConfig/SecurityOpt":    `["no-new-privileges"]`,
+		"HostConfig/NetworkMode":    `"mcnet"`,
+		"HostConfig/Dns":            `["1.1.1.1","8.8.8.8"]`,
+		"HostConfig/Binds":          `["/srv/data/0123456789ab:/data"]`,
+		"HostConfig/RestartPolicy":  `{"Name":"no"}`,
+		"HostConfig/ReadonlyRootfs": `true`,
+		"HostConfig/Tmpfs":          `{"/tmp":"rw,exec,nosuid,nodev,size=1g,mode=1777"}`,
+		"HostConfig/LogConfig":      `{"Config":{"max-file":"3","max-size":"10m"},"Type":"json-file"}`,
 		"NetworkingConfig/EndpointsConfig/mcnet/IPAMConfig/IPv4Address": `"10.231.0.10"`,
 	} {
 		got, _ := json.Marshal(get(t, m, path))
@@ -113,5 +119,38 @@ func TestUsage(t *testing.T) {
 	}
 	if mem, cpu := (stats{}).usage(); mem != 0 || cpu != 0 {
 		t.Errorf("沒資料時要是 0：%d %v", mem, cpu)
+	}
+}
+
+// Docker 卡住不回應時，每個動作都要在期限內放棄，不能一直等。
+func TestHungDocker(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "d.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c := New(sock)
+	c.quick, c.slow = 50*time.Millisecond, 50*time.Millisecond
+	ctx := context.Background()
+	for name, f := range map[string]func() error{
+		"Inspect": func() error { _, err := c.Inspect(ctx, server().ID); return err },
+		"Start":   func() error { return c.Start(ctx, server().ID) },
+		"Stop":    func() error { return c.Stop(ctx, server().ID) },
+		"Remove":  func() error { return c.Remove(ctx, server().ID) },
+		"Create":  func() error { return c.Create(ctx, server(), "10.231.0.10", "/x") },
+		"Stats":   func() error { _, _, err := c.Stats(ctx, server().ID); return err },
+		"Logs":    func() error { _, err := c.Logs(ctx, server().ID, 1, true); return err },
+	} {
+		done := make(chan error, 1)
+		go func() { done <- f() }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s 應該失敗", name)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s 一直等", name)
+		}
 	}
 }

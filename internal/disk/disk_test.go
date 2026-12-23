@@ -148,3 +148,19 @@ func TestFreeCountsPromised(t *testing.T) {
 		t.Errorf("建 5 GB 後剩餘空間少了 %d GB", got)
 	}
 }
+
+// 刪到一半斷電：映像檔已經進垃圾桶了，再刪一次要成功，不然額度永遠卡住。
+func TestTrashTwice(t *testing.T) {
+	d, _, _ := setup(t, 0)
+	if _, err := d.Create(id, 5); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := d.Trash(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Trash("ffffffffffff"); err != nil {
+		t.Error("從來沒建成的也算刪好：", err)
+	}
+}

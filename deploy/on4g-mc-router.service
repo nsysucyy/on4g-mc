@@ -5,7 +5,9 @@ Wants=network-online.target
 
 [Service]
 DynamicUser=yes
-ExecStart=/opt/on4g-mc/mc-router -port 25570 -routes-config /var/lib/on4g-mc/routes/routes.json
+# 預設整站一秒只收一個新連線，有人掃 port 大家就進不去
+# trap：剛啟動、還沒準備好就收到重讀信號（HUP）的話，不要被它結束掉
+ExecStart=/bin/sh -c 'trap "" HUP; exec /opt/on4g-mc/mc-router -port 25570 -connection-rate-limit 100 -routes-config /var/lib/on4g-mc/routes/routes.json'
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=3

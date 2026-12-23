@@ -31,6 +31,9 @@ type fakeDock struct {
 	stopGate   chan struct{} // 有設的話，關機要等它
 	calls      int
 	log        string
+	starts     int
+	hang       bool                  // Inspect 不回應
+	onCreate   func(id string) error // 建容器的當下
 }
 
 func newDock() *fakeDock { return &fakeDock{c: map[string]dock.Info{}, ips: map[string]string{}} }
@@ -39,6 +42,11 @@ func (f *fakeDock) lock() func() { f.mu.Lock(); f.calls++; return f.mu.Unlock }
 
 func (f *fakeDock) EnsureNetwork(context.Context) error { return nil }
 func (f *fakeDock) Create(_ context.Context, sv spec.Server, ip, _ string) error {
+	if f.onCreate != nil {
+		if err := f.onCreate(sv.ID); err != nil {
+			return err
+		}
+	}
 	defer f.lock()()
 	if f.failCreate {
 		return errors.New("docker 壞了")
@@ -51,6 +59,7 @@ func (f *fakeDock) Start(_ context.Context, id string) error {
 	if !f.c[id].Exists {
 		return errors.New("沒有這個容器")
 	}
+	f.starts++
 	f.c[id] = dock.Info{Exists: true, Running: true, Health: "starting", StartedAt: time.Now().Unix()}
 	return nil
 }
@@ -69,7 +78,14 @@ func (f *fakeDock) Remove(_ context.Context, id string) error {
 	delete(f.c, id)
 	return nil
 }
-func (f *fakeDock) Inspect(_ context.Context, id string) (dock.Info, error) {
+func (f *fakeDock) Inspect(ctx context.Context, id string) (dock.Info, error) {
+	f.mu.Lock()
+	hang := f.hang
+	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return dock.Info{}, ctx.Err()
+	}
 	defer f.lock()()
 	return f.c[id], nil
 }
@@ -87,6 +103,7 @@ type fakeDisk struct {
 	mu            sync.Mutex
 	live, trashed []string
 	mounts        int
+	onTrash       func()
 }
 
 func (f *fakeDisk) Create(id string, _ int) (string, error) {
@@ -97,6 +114,11 @@ func (f *fakeDisk) Create(id string, _ int) (string, error) {
 }
 func (f *fakeDisk) Mount(id string) (string, error) { f.mounts++; return "/data/" + id, nil }
 func (f *fakeDisk) Trash(id string) error {
+	if f.onTrash != nil {
+		f.onTrash()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.live = slices.DeleteFunc(f.live, func(x string) bool { return x == id })
 	f.trashed = append(f.trashed, id)
 	return nil
@@ -318,6 +340,142 @@ func TestHostRebooted(t *testing.T) {
 	w.a.boot = time.Now().Add(time.Hour)
 	w.d.set(s.ID, dock.Info{Exists: true, ExitCode: 255, StartedAt: time.Now().Unix()})
 	w.wait(t, s.ID, "stopped")
+	w.a.Sample(ctx)
+	if w.d.starts != 1 {
+		t.Error("主機重開後不能自己開起來")
+	}
+}
+
+// 失敗後自動再試兩次，之後才算出錯。試的途中記憶體位子要留著。
+func TestRetries(t *testing.T) {
+	w := setup(t)
+	s, b := sv("a", "amy", 4096), sv("b", "bob", 4096)
+	must(t, w.a.Create(ctx, s))
+	must(t, w.a.Create(ctx, b))
+	must(t, w.a.Start(ctx, s.ID))
+	die := func() { w.d.set(s.ID, dock.Info{Exists: true, ExitCode: 1, StartedAt: time.Now().Unix()}) }
+	for n := 2; n <= 3; n++ {
+		die()
+		w.wait(t, s.ID, "installing")
+		if err := w.a.Start(ctx, b.ID); !errors.Is(err, agentclient.ErrFull) {
+			t.Error("位子要留著：", err)
+		}
+		w.a.Sample(ctx)
+		if w.d.starts != n {
+			t.Fatalf("應該開第 %d 次，實際 %d", n, w.d.starts)
+		}
+	}
+	die()
+	w.a.Sample(ctx)
+	w.wait(t, s.ID, "error")
+	w.open(t) // agent 重啟也不能重算次數
+	w.a.Sample(ctx)
+	w.wait(t, s.ID, "error")
+	if w.d.starts != 3 {
+		t.Error("只能再試兩次：", w.d.starts)
+	}
+	must(t, w.a.Start(ctx, s.ID)) // 使用者自己再按就重新算
+	die()
+	w.a.Sample(ctx)
+	if w.d.starts != 5 {
+		t.Error(w.d.starts)
+	}
+}
+
+// Docker 卡住時，不能連主控台和別的查詢都一起卡住。
+func TestHungInspectDoesNotBlock(t *testing.T) {
+	w := setup(t)
+	s := sv("a", "amy", 4096)
+	must(t, w.a.Create(ctx, s))
+	w.d.mu.Lock()
+	w.d.hang = true
+	w.d.mu.Unlock()
+	c, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go w.a.List(c)
+	go w.a.Host(c)
+	time.Sleep(50 * time.Millisecond)
+	done := make(chan bool)
+	go func() { w.a.Logs(ctx, s.ID, 1); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("被卡住了")
+	}
+}
+
+// 建立要好幾秒（甚至要下載），這段時間清單照樣要看得到，顯示安裝中。
+func TestCreateDoesNotBlockList(t *testing.T) {
+	w := setup(t)
+	gate, in := make(chan struct{}), make(chan struct{})
+	w.d.onCreate = func(string) error { close(in); <-gate; return nil }
+	s := sv("a", "amy", 4096)
+	done := make(chan error)
+	go func() { done <- w.a.Create(ctx, s) }()
+	<-in
+	w.wait(t, s.ID, "installing")
+	if err := w.a.Create(ctx, sv("b", "amy", 2048)); err == nil {
+		t.Error("同名要擋")
+	}
+	if err := w.a.Delete(ctx, s.ID); !errors.Is(err, agentclient.ErrBusy) {
+		t.Error(err)
+	}
+	if strings.Contains(w.routes(), "amy") {
+		t.Error("還沒建好不要給網址")
+	}
+	close(gate)
+	must(t, <-done)
+	w.wait(t, s.ID, "stopped")
+}
+
+// 建立或刪除途中 agent 被砍掉，下次啟動要自己收乾淨。
+func TestInterrupted(t *testing.T) {
+	for _, when := range []string{"建立", "刪除"} {
+		w := setup(t)
+		s := sv("a", "amy", 4096)
+		var then []byte
+		snap := func() { then, _ = os.ReadFile(filepath.Join(w.cfg.Root, "servers.json")) }
+		if when == "建立" {
+			w.d.onCreate = func(string) error { snap(); return nil }
+		}
+		must(t, w.a.Create(ctx, s))
+		if when == "刪除" {
+			w.k.onTrash = snap
+			must(t, w.a.Delete(ctx, s.ID))
+			w.k.onTrash = nil
+		}
+		os.WriteFile(filepath.Join(w.cfg.Root, "servers.json"), then, 0o600) // 回到那個瞬間
+		w.d.set(s.ID, dock.Info{Exists: true})
+		w.k.trashed = nil
+		w.open(t)
+		if l, _ := w.a.List(ctx); len(l) != 0 || !slices.Equal(w.k.trashed, []string{s.ID}) || w.d.c[s.ID].Exists {
+			t.Errorf("%s到一半沒收乾淨：%v %v %v", when, l, w.k.trashed, w.d.c)
+		}
+		w.d.onCreate = nil
+		must(t, w.a.Create(ctx, sv("b", "amy", 2048))) // 名字放出來了
+	}
+}
+
+// 部署時等背景的關機和重開做完。
+func TestDrain(t *testing.T) {
+	w := setup(t)
+	s := sv("a", "amy", 4096)
+	must(t, w.a.Create(ctx, s))
+	must(t, w.a.Start(ctx, s.ID))
+	w.d.stopGate = make(chan struct{})
+	must(t, w.a.Restart(ctx, s.ID))
+	done := make(chan bool)
+	go func() { w.a.Drain(); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("沒有等")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(w.d.stopGate)
+	<-done
+	if w.d.starts != 2 {
+		t.Error("重開要做完")
+	}
 }
 
 func TestErrorHasLastLines(t *testing.T) {
@@ -326,6 +484,7 @@ func TestErrorHasLastLines(t *testing.T) {
 	must(t, w.a.Create(ctx, s))
 	must(t, w.a.Start(ctx, s.ID))
 	w.d.log = "x\nMinecraft version 1.20.99 not available from Forge\n"
+	w.a.recs[s.ID].Tries = 2
 	w.d.set(s.ID, dock.Info{Exists: true, ExitCode: 1, StartedAt: time.Now().Unix()})
 	if st := w.wait(t, s.ID, "error"); len(st.LastLines) != 2 || !strings.Contains(st.Reason, "沒有這個遊戲版本") {
 		t.Errorf("%+v", st)
