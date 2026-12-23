@@ -16,7 +16,8 @@ const maxReply = 1 << 20
 
 var errReply = errors.New("看不懂伺服器的回應")
 
-func Ping(ctx context.Context, addr string) (online, max int, err error) {
+// Ping 連到 addr，但跟對方說自己要找的是 host（分流器靠它決定送去哪一台）。
+func Ping(ctx context.Context, addr, host string) (online, max int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	c, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
@@ -28,8 +29,8 @@ func Ping(ctx context.Context, addr string) (online, max int, err error) {
 	c.SetDeadline(end)
 	// 握手（版本 -1、位址、埠、要狀態）加上詢問
 	hello := append(varint(0), varint(-1)...)
-	hello = append(hello, varint(9)...)
-	hello = append(hello, "localhost"...)
+	hello = append(hello, varint(len(host))...)
+	hello = append(hello, host...)
 	hello = append(hello, 0x63, 0xdd, 1)
 	if _, err := c.Write(append(append(varint(len(hello)), hello...), 1, 0)); err != nil {
 		return 0, 0, err

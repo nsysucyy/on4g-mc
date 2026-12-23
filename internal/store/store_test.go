@@ -284,7 +284,11 @@ func TestSamples(t *testing.T) {
 	now := time.Date(2026, 12, 23, 15, 32, 0, 0, Taipei)
 	put := func(ago time.Duration, up bool, online int) {
 		t.Helper()
-		must(t, s.AddSample(sv.ID, now.Add(-ago), up, online))
+		st := spec.Status{State: "stopped"}
+		if up {
+			st = spec.Status{State: "running", Online: online}
+		}
+		must(t, s.AddSample(sv.ID, now.Add(-ago), st))
 	}
 	put(0, true, 1)
 	put(time.Minute, true, 4) // 同一個 5 分鐘內取最多的
@@ -334,5 +338,51 @@ func TestPublic(t *testing.T) {
 	must(t, s.DeleteServer(sv.ID))
 	if _, err := s.ByName("one"); !errors.Is(err, ErrNotFound) {
 		t.Error(err)
+	}
+}
+
+func TestTraffic(t *testing.T) {
+	s := open(t)
+	now := time.Date(2026, 12, 23, 15, 32, 0, 0, Taipei)
+	put := func(ago time.Duration, started, rx, tx int64) {
+		t.Helper()
+		must(t, s.AddSample("x", now.Add(-ago), spec.Status{State: "running", StartedAt: started, NetRx: rx, NetTx: tx}))
+	}
+	put(25*time.Hour, 100, 500, 50) // 昨天
+	put(time.Hour, 100, 700, 90)    // 今天多了 200、40
+	put(50*time.Minute, 100, 0, 0)  // 主機程式剛重開、還沒量到
+	put(40*time.Minute, 100, 700, 95)
+	put(30*time.Minute, 200, 10, 5) // 伺服器重開，計數從頭來
+	must(t, s.AddSample("x", now.Add(-20*time.Minute), spec.Status{State: "stopped"}))
+	put(0, 300, 1, 1)
+	h, err := s.History("x", now)
+	must(t, err)
+	if a, b := h.Days[29], h.Days[28]; a.Rx != 211 || a.Tx != 51 || b.Rx != 500 || b.Tx != 50 {
+		t.Errorf("%+v %+v", a, b)
+	}
+}
+
+func TestChecks(t *testing.T) {
+	s := open(t)
+	now := time.Date(2026, 12, 23, 15, 32, 0, 0, Taipei)
+	put := func(ago, late time.Duration, check string, ms int) {
+		t.Helper()
+		at := now.Add(-ago)
+		must(t, s.AddSample("x", at, spec.Status{State: "running", Check: check, CheckMS: ms, CheckedAt: at.Add(-late).Unix()}))
+	}
+	put(25*time.Hour, 0, "fail", 0)
+	put(24*time.Hour+5*time.Minute, 0, "ok", 90)
+	put(time.Hour, 0, "ok", 10)
+	put(time.Hour-30*time.Second, 30*time.Second, "ok", 10) // 同一次測試讀到兩遍
+	put(30*time.Minute, 0, "fail", 0)
+	put(20*time.Minute, 10*time.Minute, "fail", 0) // 上一輪的舊結果，不能再算一次
+	put(0, 0, "ok", 30)
+	h, err := s.History("x", now)
+	must(t, err)
+	if a, b := h.Days[29], h.Days[28]; a.Tests != 3 || a.Fails != 1 || b.Tests != 2 || b.Fails != 1 {
+		t.Errorf("%+v %+v", a, b)
+	}
+	if h.AvgMS != 20 {
+		t.Error("最近 24 小時平均：", h.AvgMS)
 	}
 }

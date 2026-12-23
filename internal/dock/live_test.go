@@ -57,8 +57,8 @@ func TestLiveVanilla(t *testing.T) {
 	if out, err := c.exec(ctx, sv.ID, []string{"id", "-u"}); err != nil || strings.TrimSpace(out) != "9500" {
 		t.Errorf("執行身分 %q %v", out, err)
 	}
-	if mem, _, err := c.Stats(ctx, sv.ID); err != nil || mem < 200 {
-		t.Errorf("mem=%d %v", mem, err)
+	if u, err := c.Stats(ctx, sv.ID); err != nil || u.MemMB < 200 || u.Rx == 0 {
+		t.Errorf("%+v %v", u, err)
 	}
 	if out, err := c.exec(ctx, sv.ID, []string{"sh", "-c", "touch /var/tmp/x || touch /home/minecraft/x || touch /etc/x"}); err == nil {
 		t.Errorf("/data 和 /tmp 以外不能寫：%q", out)

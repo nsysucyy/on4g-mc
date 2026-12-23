@@ -833,7 +833,7 @@ func TestStatusPage(t *testing.T) {
 	id := s.ok("amy", "POST", "/api/servers", strings.Replace(body("one"), "{", `{"public":true,`, 1))["id"].(string)
 	s.create("amy", "hidden")
 	s.api.mu.Lock()
-	s.api.st[id] = spec.Status{ID: id, State: "running", StartedAt: 1000, Online: 3, MaxPlayers: 20, Reason: "祕密原因", LastLines: []string{"祕密紀錄"}}
+	s.api.st[id] = spec.Status{ID: id, State: "running", StartedAt: 1000, Online: 3, MaxPlayers: 20, NetRx: 1000, NetTx: 2000, Check: "ok", CheckMS: 12, CheckedAt: time.Now().Unix(), Reason: "祕密原因", LastLines: []string{"祕密紀錄"}}
 	s.api.mu.Unlock()
 	s.h.Sample(context.Background(), time.Now())
 	calls := len(s.api.seen())
@@ -844,6 +844,9 @@ func TestStatusPage(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &m)
 	if w.Code != 200 || m["state"] != "running" || m["online"] != 3.0 || m["max"] != 20.0 || m["address"] != "one.mc.onlte.com" || len(m["hours"].([]any)) != 24 || len(m["days"].([]any)) != 30 {
 		t.Fatal(w.Code, out)
+	}
+	if d := m["days"].([]any)[29].(map[string]any); d["rx"] != 1000.0 || d["tx"] != 2000.0 || d["tests"] != 1.0 || m["check"] != "ok" || m["check_ms"] != 12.0 {
+		t.Error("流量和連線測試：", out)
 	}
 	for _, x := range []string{"祕密", "Amy_1", `"amy"`, id, "owner", "players\""} {
 		if strings.Contains(out, x) {

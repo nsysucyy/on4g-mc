@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"time"
 
 	"on4g-mc/internal/spec"
@@ -27,18 +29,52 @@ type Day struct {
 	Known   bool  `json:"known"`
 	Minutes int   `json:"minutes"` // 開了多久
 	Online  int   `json:"online"`
+	Rx      int64 `json:"rx"`    // 伺服器收進的位元組（玩家傳來的、下載的模組）
+	Tx      int64 `json:"tx"`    // 傳出去的
+	Tests   int   `json:"tests"` // 每 5 分鐘一次的連線測試
+	Fails   int   `json:"fails"`
 }
 
 type History struct {
-	Hours []Hour `json:"hours"` // 最近 24 小時，舊的在前
-	Days  []Day  `json:"days"`  // 最近 30 天，舊的在前
+	Hours []Hour `json:"hours"`  // 最近 24 小時，舊的在前
+	Days  []Day  `json:"days"`   // 最近 30 天，舊的在前
+	AvgMS int    `json:"avg_ms"` // 最近 24 小時測試的平均反應時間
 }
 
-func (s *Store) AddSample(id string, at time.Time, up bool, online int) error {
-	_, err := s.db.Exec(`INSERT INTO samples(server,slot,up,online) VALUES(?,?,?,?)
-		ON CONFLICT(server,slot) DO UPDATE SET up=max(up,excluded.up), online=max(online,excluded.online)`,
-		id, at.Unix()/slot, up, online)
-	return err
+// AddSample 記下現在的狀態。st 裡的流量是這次開機以來的累計，這裡換成「比上次多了多少」。
+func (s *Store) AddSample(id string, at time.Time, st spec.Status) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var rx, out int64
+	if st.NetRx+st.NetTx > 0 && st.StartedAt > 0 {
+		var started, oldRx, oldTx int64
+		err := tx.QueryRow(`SELECT started,rx,tx FROM counters WHERE server=?`, id).Scan(&started, &oldRx, &oldTx)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if started != st.StartedAt {
+			oldRx, oldTx = 0, 0
+		}
+		rx, out = max(0, st.NetRx-oldRx), max(0, st.NetTx-oldTx)
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO counters VALUES(?,?,?,?)`, id, st.StartedAt, st.NetRx, st.NetTx); err != nil {
+			return err
+		}
+	}
+	n := at.Unix() / slot
+	var ok any
+	if st.Check != "" && st.CheckedAt/slot == n { // 只記在測試的那一格，讀到幾次都算一次
+		ok = st.Check == "ok"
+	}
+	if _, err := tx.Exec(`INSERT INTO samples(server,slot,up,online,rx,tx,ok,ms) VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(server,slot) DO UPDATE SET up=max(up,excluded.up), online=max(online,excluded.online),
+		rx=rx+excluded.rx, tx=tx+excluded.tx, ok=coalesce(excluded.ok,ok), ms=max(ms,excluded.ms)`,
+		id, n, st.State == "running", st.Online, rx, out, ok, st.CheckMS); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) PruneSamples(now time.Time) error {
@@ -56,16 +92,19 @@ func (s *Store) History(id string, now time.Time) (h History, err error) {
 	for i := range int64(30) {
 		h.Days = append(h.Days, Day{At: first + i*86400})
 	}
-	rows, err := s.db.Query(`SELECT slot,up,online FROM samples WHERE server=? AND slot>=? AND slot<=?`, id, first/slot, now.Unix()/slot)
+	rows, err := s.db.Query(`SELECT slot,up,online,rx,tx,ok,ms FROM samples WHERE server=? AND slot>=? AND slot<=?`, id, first/slot, now.Unix()/slot)
 	if err != nil {
 		return h, err
 	}
 	defer rows.Close()
+	sum, count := 0, 0
 	for rows.Next() {
 		var n int64
 		var up bool
-		var online int
-		if err := rows.Scan(&n, &up, &online); err != nil {
+		var online, ms int
+		var rx, tx int64
+		var ok sql.NullBool
+		if err := rows.Scan(&n, &up, &online, &rx, &tx, &ok, &ms); err != nil {
 			return h, err
 		}
 		at := n * slot
@@ -75,9 +114,21 @@ func (s *Store) History(id string, now time.Time) (h History, err error) {
 		}
 		d := &h.Days[(at-first)/86400]
 		d.Known, d.Online = true, max(d.Online, online)
+		d.Rx, d.Tx = d.Rx+rx, d.Tx+tx
+		if ok.Valid {
+			d.Tests++
+			if !ok.Bool {
+				d.Fails++
+			} else if at > now.Unix()-86400 {
+				sum, count = sum+ms, count+1
+			}
+		}
 		if up {
 			d.Minutes += slot / 60
 		}
+	}
+	if count > 0 {
+		h.AvgMS = sum / count
 	}
 	return h, rows.Err()
 }

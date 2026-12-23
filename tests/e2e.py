@@ -164,7 +164,7 @@ try:
             if c == 200 and r["state"] == "running" and r["max"] == 20:
                 break
             time.sleep(3)
-        check(c == 200 and r["state"] == "running" and (r["online"], r["max"]) == (0, 20) and r["hours"][-1]["up"], f"狀態頁 {name} {r.get('state')} {r.get('online')}/{r.get('max')}")
+        check(c == 200 and r["state"] == "running" and (r["online"], r["max"]) == (0, 20) and r["hours"][-1]["up"] and r["check"] == "ok" and r["days"][-1]["rx"] > 1e6 and r["days"][-1]["tests"] >= 1, f"狀態頁 {name} 測試 {r.get('check')} {r.get('check_ms')} ms、收進 {r['days'][-1]['rx'] // 1000000} MB {r.get('state')} {r.get('online')}/{r.get('max')}")
     idle = [socket.create_connection(("127.0.0.1", 25570)) for _ in range(12)]  # 有人掃 port
     t = time.time()
     check(ping(name + ".mc.onlte.com") == name and time.time() - t < 2, f"旁邊有 12 個閒置連線，照樣馬上連到（{time.time() - t:.1f} 秒）")

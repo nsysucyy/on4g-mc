@@ -108,7 +108,9 @@ func (f *fakeDock) Command(_ context.Context, _, line string) (string, error) {
 	}
 	return "收到 " + line, nil
 }
-func (f *fakeDock) Stats(context.Context, string) (int, float64, error) { return 512, 12.5, nil }
+func (f *fakeDock) Stats(context.Context, string) (dock.Usage, error) {
+	return dock.Usage{MemMB: 512, CPU: 12.5, Rx: 7000, Tx: 9000}, nil
+}
 
 func (f *fakeDock) set(id string, i dock.Info) { defer f.lock()(); f.c[id] = i }
 
@@ -510,7 +512,7 @@ func TestStats(t *testing.T) {
 	must(t, w.a.Create(ctx, s))
 	must(t, w.a.Start(ctx, s.ID))
 	w.a.Sample(ctx)
-	if st := w.wait(t, s.ID, "installing"); st.MemUsedMB != 512 || st.CPUPercent != 12.5 {
+	if st := w.wait(t, s.ID, "installing"); st.MemUsedMB != 512 || st.CPUPercent != 12.5 || st.NetRx != 7000 || st.NetTx != 9000 {
 		t.Errorf("%+v", st)
 	}
 	must(t, w.a.Stop(ctx, s.ID))
@@ -692,7 +694,7 @@ func TestPlayers(t *testing.T) {
 	w := setup(t)
 	asked := []string{}
 	var mu sync.Mutex
-	w.cfg.Ping = func(_ context.Context, addr string) (int, int, error) {
+	w.cfg.Ping = func(_ context.Context, addr, _ string) (int, int, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		asked = append(asked, addr)
@@ -717,5 +719,73 @@ func TestPlayers(t *testing.T) {
 	must(t, w.a.Stop(ctx, a.ID))
 	if st := w.wait(t, a.ID, "stopped"); st.Online != 0 || st.MaxPlayers != 0 {
 		t.Errorf("關機後沒有人 %+v", st)
+	}
+}
+
+// 每 5 分鐘照玩家的路徑（經過分流器、用網址）連一次。
+func TestCheck(t *testing.T) {
+	w := setup(t)
+	var mu sync.Mutex
+	broken, tries := 0, 0 // broken 是接下來幾次經過分流器會失敗
+	w.cfg.Router, w.cfg.Retry = "router:1", time.Millisecond
+	w.cfg.Ping = func(_ context.Context, addr, host string) (int, int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if addr == "router:1" {
+			tries++
+			if host != "one.mc.onlte.com" {
+				t.Error("要用玩家的網址：", host)
+			}
+			if broken > 0 {
+				broken--
+				return 0, 0, errors.New("連不上")
+			}
+		}
+		return 0, 20, nil
+	}
+	w.open(t)
+	a := sv("a", "one", 2048)
+	must(t, w.a.Create(ctx, a))
+	must(t, w.a.Start(ctx, a.ID))
+	now := time.Unix(1_800_000_000, 0)
+	w.a.now = func() time.Time { return now }
+	get := func() spec.Status {
+		t.Helper()
+		w.a.Sample(ctx)
+		l, err := w.a.List(ctx)
+		must(t, err)
+		return l[a.ID]
+	}
+	if st := get(); st.Check != "" {
+		t.Error("還在安裝不用測：", st.Check)
+	}
+	w.d.set(a.ID, dock.Info{Exists: true, Running: true, Health: "healthy", StartedAt: 5})
+	if st := get(); st.Check != "ok" || st.CheckedAt != now.Unix() || st.CheckMS < 1 {
+		t.Errorf("%+v", st)
+	}
+	now = now.Add(2 * time.Minute)
+	get()
+	if tries != 1 {
+		t.Error("同一個 5 分鐘只測一次：", tries)
+	}
+	now, broken = now.Add(5*time.Minute), 1
+	if st := get(); st.Check != "ok" || tries != 3 {
+		t.Error("失敗一次要再試：", st.Check, tries)
+	}
+	now, broken = now.Add(5*time.Minute), 2
+	if st := get(); st.Check != "fail" || st.CheckedAt != now.Unix() {
+		t.Errorf("連兩次失敗才算 %+v", st)
+	}
+	now = now.Add(5 * time.Minute)
+	w.d.set(a.ID, dock.Info{Exists: true, Running: false, ExitCode: 1, StartedAt: time.Now().Unix(), FinishedAt: time.Now().Unix()})
+	tries = 0
+	if st := get(); st.State == "running" || st.Check != "fail" || tries != 0 {
+		t.Errorf("當掉就是連不上，不用真的連 %+v", st)
+	}
+	must(t, w.a.Stop(ctx, a.ID))
+	w.wait(t, a.ID, "stopped")
+	now = now.Add(5 * time.Minute)
+	if st := get(); st.Check != "" {
+		t.Error("主人關機不算連不上：", st.Check)
 	}
 }

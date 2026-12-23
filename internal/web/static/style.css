@@ -4,6 +4,7 @@
   --air: #e8eff2; --card: #fff; --ink: #1f292f; --dim: #55636b; --line: #c3cfd5;
   --lapis: #2b56a8; --on-lapis: #fff; --grass: #3f7424; --ember: #a83a1c;
   --stone: #343c42; --stone-2: #434d54; --on-stone: #f1f4f5; --on-stone-dim: #b9c4ca;
+  --good: #4f9a2c; --warn: #e0a100; --bad: #c4401c;
   --bedrock: #171c20; --lamp: #ffd479;
   --px: Pixel, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
 }
@@ -133,6 +134,14 @@ fieldset { border: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
 .cols .off i { border-color: var(--line); background: none; } .cols .none i { visibility: hidden; }
 .chart summary { min-height: 44px; display: inline-flex; align-items: center; cursor: pointer; color: var(--lapis); text-decoration: underline; text-underline-offset: 3px; }
 .chart .lines { columns: 15em; font-size: 15px; font-variant-numeric: tabular-nums; }
+
+/* 狀態頁的數字和連線測試 */
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-block: 4px; }
+.tiles div { background: var(--card); border-radius: 3px; padding: 10px 12px; display: grid; } .tiles b { font: 20px/1.4 var(--px); white-space: nowrap; } .tiles span { color: var(--dim); font-size: 14px; }
+.strip { height: 46px; margin-top: 0; } .strip .col.on { background: none; box-shadow: inset 0 -3px var(--ink); } .strip i { border: 0; border-radius: 2px; max-width: none; }
+.strip .good i, .legend .good { background: var(--good); } .strip .warn i, .legend .warn { background: var(--warn); } .strip .bad i, .legend .bad { background: var(--bad); }
+.strip .none i, .legend .none { visibility: visible; background: var(--line); }
+.legend { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 14px; color: var(--dim); } .legend li { display: flex; align-items: center; gap: 6px; } .legend i { width: 12px; height: 12px; border-radius: 2px; }
 
 /* 管理 */
 .applicant, .person { background: var(--card); border-radius: 3px; padding: 16px 18px; display: grid; gap: 14px; }

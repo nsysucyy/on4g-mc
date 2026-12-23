@@ -46,7 +46,9 @@ func main() {
 		sso.New(env("SSO_ME_URL", "http://192.168.8.1:8088/api/internal/sso-me")))
 
 	go func() {
-		h.Sample(ctx, time.Now())
+		for ctx.Err() == nil && !h.Sample(ctx, time.Now()) { // 剛開機時主機程式可能還沒好
+			time.Sleep(time.Second)
+		}
 		for t := time.NewTicker(30 * time.Second); ; {
 			select {
 			case <-ctx.Done():

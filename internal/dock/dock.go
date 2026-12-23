@@ -339,6 +339,11 @@ type stats struct {
 	} `json:"memory_stats"`
 	CPU cpuStats `json:"cpu_stats"`
 	Pre cpuStats `json:"precpu_stats"`
+
+	Networks map[string]struct {
+		Rx int64 `json:"rx_bytes"`
+		Tx int64 `json:"tx_bytes"`
+	} `json:"networks"`
 }
 
 type cpuStats struct {
@@ -349,25 +354,34 @@ type cpuStats struct {
 	Online int    `json:"online_cpus"`
 }
 
-func (s stats) usage() (memMB int, cpu float64) {
+// Usage 是一台現在用了多少。Rx、Tx 是這次開機以來收進和送出的位元組。
+type Usage struct {
+	MemMB  int
+	CPU    float64
+	Rx, Tx int64
+}
+
+func (s stats) usage() (u Usage) {
 	cache := s.Memory.Stats["inactive_file"] // cgroup v2；v1 叫 total_inactive_file
 	if v, ok := s.Memory.Stats["total_inactive_file"]; ok {
 		cache = v
 	}
 	if s.Memory.Usage > cache {
-		memMB = int((s.Memory.Usage - cache) >> 20)
+		u.MemMB = int((s.Memory.Usage - cache) >> 20)
 	}
 	used, all := float64(s.CPU.Usage.Total)-float64(s.Pre.Usage.Total), float64(s.CPU.System)-float64(s.Pre.System)
 	if used > 0 && all > 0 {
-		cpu = used / all * float64(s.CPU.Online) * 100
+		u.CPU = used / all * float64(s.CPU.Online) * 100
+	}
+	for _, n := range s.Networks {
+		u.Rx, u.Tx = u.Rx+n.Rx, u.Tx+n.Tx
 	}
 	return
 }
 
 // Stats 的 CPU 是「一顆核心＝100%」。Docker 要取兩次樣，大約花一秒。
-func (c *Client) Stats(ctx context.Context, id string) (memMB int, cpu float64, err error) {
+func (c *Client) Stats(ctx context.Context, id string) (Usage, error) {
 	var s stats
-	err = c.within(ctx, c.quick, "GET", "/containers/"+name(id)+"/stats?stream=false", nil, &s)
-	memMB, cpu = s.usage()
-	return
+	err := c.within(ctx, c.quick, "GET", "/containers/"+name(id)+"/stats?stream=false", nil, &s)
+	return s.usage(), err
 }

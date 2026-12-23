@@ -385,9 +385,9 @@ function serverPage(id) {
 }
 
 // bars 是單色長條圖。點或用方向鍵選一條，上面那行字會說明；下面可以展開看數字。
-function bars(title, rows, most, top, say, ends) {
+function bars(title, rows, most, top, say, ends, under) {
   const read = h('p', { class: 'read', 'aria-live': 'polite' });
-  const cols = rows.map((r, i) => h('button', { type: 'button', class: 'col' + (r.known ? '' : ' none') + (r.off ? ' off' : ''), 'aria-label': say(r), tabindex: i === rows.length - 1 ? '0' : '-1',
+  const cols = rows.map((r, i) => h('button', { type: 'button', class: 'col' + (r.known ? '' : ' none') + (r.off ? ' off' : '') + (r.mark ? ' ' + r.mark : ''), 'aria-label': say(r), tabindex: i === rows.length - 1 ? '0' : '-1',
     onpointerenter: () => pick(i), onfocus: () => pick(i), onclick: () => pick(i), onkeydown: e => {
       const to = i + ({ ArrowLeft: -1, ArrowRight: 1 }[e.key] || 0);
       if (to !== i && cols[to]) { e.preventDefault(); cols[to].focus(); }
@@ -395,10 +395,11 @@ function bars(title, rows, most, top, say, ends) {
   cols.forEach((c, i) => c.firstChild.style.height = rows[i].value ? Math.max(4, rows[i].value / most * 100) + '%' : '0');
   const pick = i => { read.textContent = say(rows[i]); cols.forEach((c, k) => { c.classList.toggle('on', k === i); c.tabIndex = k === i ? 0 : -1; }); };
   pick(rows.length - 1);
-  return h('section', { class: 'chart' }, h('h2', {}, title), read, h('div', { class: 'top' }, top), h('div', { class: 'cols', role: 'group', 'aria-label': title }, cols), h('div', { class: 'ends' }, ends.map(t => h('span', {}, t))),
+  return h('section', { class: 'chart' }, h('h2', {}, title), top[0], read, top[1] && h('div', { class: 'top' }, top[1]), h('div', { class: 'cols' + (top[1] ? '' : ' strip'), role: 'group', 'aria-label': title }, cols), h('div', { class: 'ends' }, ends.map(t => h('span', {}, t))), under,
     h('details', {}, h('summary', {}, '看數字'), h('div', { class: 'lines' }, rows.toReversed().map(r => h('div', {}, say(r))))));
 }
 
+const size = n => n >= 1e9 ? (n / 1e9).toFixed(n >= 1e10 ? 1 : 2) + ' GB' : n >= 1e6 ? Math.round(n / 1e6) + ' MB' : n ? '不到 1 MB' : '0 MB';
 const ago = t => { const m = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60)); return m >= 2880 ? Math.floor(m / 1440) + ' 天' : m >= 60 ? Math.floor(m / 60) + ' 小時' : m ? m + ' 分鐘' : '剛開'; };
 
 // statusPage 是每台伺服器的公開頁，不用登入。
@@ -420,7 +421,7 @@ function statusPage(name) {
     const most = Math.max(4, ...hours.map(x => x.value));
     const span = m => m >= 60 ? +(m / 60).toFixed(1) + ' 小時' : m + ' 分鐘';
     const row = (k, t) => [h('dt', {}, k), h('dd', {}, t)];
-    const { hours: _, days: __, ...rest } = v, now = JSON.stringify(rest), past = JSON.stringify([v.hours, v.days]);
+    const { hours: _, days: __, ...rest } = v, now = JSON.stringify(rest), past = JSON.stringify([v.hours, v.days, v.checked_at]);
     if (now !== last) head.replaceChildren(
       h('div', { class: 'world full on-stone' }, land(v.name, v.state, v.started_at), h('div', { class: 'under' },
         h('div', { class: 'title' }, h('h1', {}, v.name), stateTag(v.state)), address(v),
@@ -432,9 +433,20 @@ function statusPage(name) {
     last = now;
     if (past === drawn || charts.querySelector('details[open]') || charts.contains(document.activeElement)) return; // 有人正在看圖就先不換
     drawn = past;
+    const sum = (k, n) => v.days.slice(-n).reduce((a, x) => a + x[k], 0), flow = v.days.map(x => ({ ...x, value: x.rx + x.tx }));
+    const tests = sum('tests', 30), rate = (t, f) => t ? (Math.floor((t - f) / t * 10000) / 100) + '%' : '還沒有';
+    const tested = v.days.map(x => ({ ...x, known: x.tests > 0, value: 1, mark: !x.fails ? 'good' : x.fails / x.tests < .05 ? 'warn' : 'bad' }));
+    const tile = (n, k) => h('div', {}, h('b', {}, n), h('span', {}, k)), top = Math.max(1e6, ...flow.map(x => x.value));
     charts.replaceChildren(
-      bars('最近 24 小時幾個人在玩', hours, most, `${most} 人`, x => `${hour(x.at)}：` + (!x.known ? '沒有紀錄' : !x.up ? '沒有開' : x.online ? `最多 ${x.online} 個人在玩` : '開著，沒有人'), [hour(hours[0].at), '現在']),
-      bars('最近 30 天每天開多久', days, 1440, '24 小時', x => `${day(x.at)}：` + (!x.known ? '沒有紀錄' : x.minutes ? `開了 ${span(x.minutes)}` + (x.online ? `，最多 ${x.online} 個人` : '') : '沒有開'), [day(days[0].at), '今天']));
+      bars('連線測試', tested, 1, [h('div', { class: 'tiles' }, tile(rate(tests, sum('fails', 30)), '連得上'), tile(v.check ? v.check === 'ok' ? v.check_ms + ' ms' : '連不上' : '沒在測', v.checked_at ? new Date((v.checked_at + 28800) * 1000).toISOString().slice(11, 16) + ' 測的' : '現在'), tile(v.avg_ms ? v.avg_ms + ' ms' : '還沒有', '24 小時平均'))],
+        x => `${day(x.at)}：` + (!x.tests ? '沒有測試' : x.fails ? `測了 ${x.tests} 次，${x.fails} 次連不上（連得上 ${rate(x.tests, x.fails)}）` : `測了 ${x.tests} 次，都連得上`), [day(days[0].at), '今天'],
+        [h('ul', { class: 'legend' }, [['good', '都連得上'], ['warn', '95% 以上'], ['bad', '不到 95%'], ['none', '沒有測試']].map(([c, t]) => h('li', {}, h('i', { class: c }), t))),
+          h('p', { class: 'hint' }, '每 5 分鐘照玩家的方式連一次，連兩次都失敗才算。主人關機的時候不測。時間是在主機上量的，從你家連會再慢一點。')]),
+      bars('最近 24 小時幾個人在玩', hours, most, [null, `${most} 人`], x => `${hour(x.at)}：` + (!x.known ? '沒有紀錄' : !x.up ? '沒有開' : x.online ? `最多 ${x.online} 個人在玩` : '開著，沒有人'), [hour(hours[0].at), '現在']),
+      bars('流量', flow, top, [h('div', { class: 'tiles' }, tile(size(sum('rx', 1) + sum('tx', 1)), '今天'), tile(size(sum('rx', 7) + sum('tx', 7)), '最近 7 天'), tile(size(sum('rx', 30) + sum('tx', 30)), '最近 30 天')), size(top)],
+        x => `${day(x.at)}：` + (!x.known ? '沒有紀錄' : `${size(x.rx + x.tx)}，傳出 ${size(x.tx)}、收進 ${size(x.rx)}`), [day(days[0].at), '今天'],
+        h('p', { class: 'hint' }, '傳出是送給玩家的，收進包含第一次安裝時下載的遊戲和模組。')),
+      bars('最近 30 天每天開多久', days, 1440, [null, '24 小時'], x => `${day(x.at)}：` + (!x.known ? '沒有紀錄' : x.minutes ? `開了 ${span(x.minutes)}` + (x.online ? `，最多 ${x.online} 個人` : '') : '沒有開'), [day(days[0].at), '今天']));
   };
   page.replaceChildren(box);
   load();

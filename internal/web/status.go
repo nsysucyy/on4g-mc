@@ -13,25 +13,26 @@ import (
 const fresh = 3 * time.Minute // 超過這麼久沒量到，就說不知道
 
 // Sample 記下每台現在有沒有開、幾個人在玩。公開頁只看這裡記的，不會每次都去問主機。
-func (s *Web) Sample(ctx context.Context, now time.Time) {
+func (s *Web) Sample(ctx context.Context, now time.Time) bool {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Wait)
 	defer cancel()
 	st, err := s.api.List(ctx)
 	if err != nil {
-		return // 連不到主機時不記，才不會看起來像關機
+		return false // 連不到主機時不記，才不會看起來像關機
 	}
 	s.mu.Lock()
 	s.last, s.lastAt = st, now
 	s.mu.Unlock()
 	for id, v := range st {
-		if err := s.db.AddSample(id, now, v.State == "running", v.Online); err != nil {
+		if err := s.db.AddSample(id, now, v); err != nil {
 			log.Print(err)
-			return
+			return true
 		}
 	}
 	if err := s.db.PruneSamples(now); err != nil {
 		log.Print(err)
 	}
+	return true
 }
 
 // status 是公開的：不能有擁有者、名單、紀錄、編號和用量。
@@ -58,7 +59,7 @@ func (s *Web) status(w http.ResponseWriter, r *http.Request) {
 	}
 	s.json(w, 200, map[string]any{"name": sv.Name, "address": sv.Name + routes.Domain, "kind": sv.Kind, "pack": sv.Pack,
 		"version": sv.Version, "open": sv.Open, "state": v.State, "started_at": v.StartedAt,
-		"online": v.Online, "max": v.MaxPlayers, "hours": h.Hours, "days": h.Days})
+		"online": v.Online, "max": v.MaxPlayers, "check": v.Check, "check_ms": v.CheckMS, "checked_at": v.CheckedAt, "avg_ms": h.AvgMS, "hours": h.Hours, "days": h.Days})
 }
 
 func (s *Web) setPublic(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {

@@ -59,6 +59,11 @@ type Status struct {
 	StartedAt  int64    `json:"started_at"`
 	Online     int      `json:"online"`
 	MaxPlayers int      `json:"max_players"` // 0 是還沒問到
+	NetRx      int64    `json:"net_rx"`      // 這次開機以來收進的位元組
+	NetTx      int64    `json:"net_tx"`
+	Check      string   `json:"check"` // 上次每 5 分鐘的連線測試：ok、fail；空的是沒有測
+	CheckMS    int      `json:"check_ms"`
+	CheckedAt  int64    `json:"checked_at"`
 }
 
 // Access 是誰可以進來。

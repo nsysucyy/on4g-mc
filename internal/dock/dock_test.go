@@ -113,12 +113,13 @@ func TestUsage(t *testing.T) {
 	var st stats
 	json.Unmarshal([]byte(`{"memory_stats":{"usage":3221225472,"stats":{"inactive_file":1073741824}},
 		"cpu_stats":{"cpu_usage":{"total_usage":3000},"system_cpu_usage":20000,"online_cpus":4},
-		"precpu_stats":{"cpu_usage":{"total_usage":1000},"system_cpu_usage":10000}}`), &st)
-	if mem, cpu := st.usage(); mem != 2048 || cpu != 80 {
-		t.Errorf("mem=%d cpu=%v", mem, cpu)
+		"precpu_stats":{"cpu_usage":{"total_usage":1000},"system_cpu_usage":10000},
+		"networks":{"eth0":{"rx_bytes":10,"tx_bytes":3},"eth1":{"rx_bytes":20,"tx_bytes":4}}}`), &st)
+	if u := st.usage(); u != (Usage{MemMB: 2048, CPU: 80, Rx: 30, Tx: 7}) {
+		t.Errorf("%+v", u)
 	}
-	if mem, cpu := (stats{}).usage(); mem != 0 || cpu != 0 {
-		t.Errorf("沒資料時要是 0：%d %v", mem, cpu)
+	if u := (stats{}).usage(); u != (Usage{}) {
+		t.Errorf("沒資料時要是 0：%+v", u)
 	}
 }
 
@@ -139,7 +140,7 @@ func TestHungDocker(t *testing.T) {
 		"Stop":    func() error { return c.Stop(ctx, server().ID) },
 		"Remove":  func() error { return c.Remove(ctx, server().ID) },
 		"Create":  func() error { return c.Create(ctx, server(), "10.231.0.10", "/x") },
-		"Stats":   func() error { _, _, err := c.Stats(ctx, server().ID); return err },
+		"Stats":   func() error { _, err := c.Stats(ctx, server().ID); return err },
 		"Logs":    func() error { _, err := c.Logs(ctx, server().ID, 1, true); return err },
 	} {
 		done := make(chan error, 1)

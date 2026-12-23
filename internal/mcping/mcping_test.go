@@ -41,7 +41,7 @@ func frame(js string) []byte {
 
 func TestPing(t *testing.T) {
 	big := `{"players":{"online":3,"max":20},"favicon":"` + strings.Repeat("x", 20000) + `"}`
-	on, max, err := Ping(context.Background(), server(t, frame(big)))
+	on, max, err := Ping(context.Background(), server(t, frame(big)), "a.mc.onlte.com")
 	if err != nil || on != 3 || max != 20 {
 		t.Fatal(on, max, err)
 	}
@@ -60,7 +60,7 @@ func TestHostileReplies(t *testing.T) {
 		"太多人":  frame(`{"players":{"online":99999999999,"max":20}}`),
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		if on, max, err := Ping(ctx, server(t, b)); err == nil {
+		if on, max, err := Ping(ctx, server(t, b), "x"); err == nil {
 			t.Errorf("%s：%d %d", name, on, max)
 		}
 		cancel()
@@ -73,7 +73,7 @@ func TestSilentServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	t0 := time.Now()
-	if _, _, err := Ping(ctx, ln.Addr().String()); err == nil || time.Since(t0) > time.Second {
+	if _, _, err := Ping(ctx, ln.Addr().String(), "x"); err == nil || time.Since(t0) > time.Second {
 		t.Error("不回應時要準時放棄", err, time.Since(t0))
 	}
 }

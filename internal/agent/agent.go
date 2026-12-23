@@ -33,7 +33,7 @@ type Docker interface {
 	Inspect(ctx context.Context, id string) (dock.Info, error)
 	Logs(ctx context.Context, id string, tail int, follow bool) (io.ReadCloser, error)
 	Command(ctx context.Context, id, line string) (string, error)
-	Stats(ctx context.Context, id string) (memMB int, cpu float64, err error)
+	Stats(ctx context.Context, id string) (dock.Usage, error)
 }
 
 type Disks interface {
@@ -45,11 +45,13 @@ type Disks interface {
 }
 
 type Config struct {
-	Root   string                                                              // 放 servers.json
-	Routes string                                                              // mc-router 的分流檔
-	PoolMB int                                                                 // 所有開著的伺服器加起來最多用多少記憶體
-	Reload func() error                                                        // 通知 mc-router 重讀
-	Ping   func(ctx context.Context, addr string) (online, max int, err error) // 問幾個人在玩；沒設就不問
+	Root   string                                                                    // 放 servers.json
+	Routes string                                                                    // mc-router 的分流檔
+	PoolMB int                                                                       // 所有開著的伺服器加起來最多用多少記憶體
+	Reload func() error                                                              // 通知 mc-router 重讀
+	Ping   func(ctx context.Context, addr, host string) (online, max int, err error) // 像遊戲的多人清單一樣問；沒設就不問
+	Router string                                                                    // 玩家連進來的分流器，每 5 分鐘從這裡測一次；空的就不測
+	Retry  time.Duration                                                             // 測試失敗後，隔多久再試一次
 }
 
 type record struct {
@@ -60,15 +62,18 @@ type record struct {
 	Drop      bool        `json:"drop"`      // 建立或刪除做到一半；下次啟動時清掉
 	Tries     int         `json:"tries"`     // 失敗後自動重試了幾次
 	Stale     bool        `json:"stale"`     // 設定改過，下次開機要重建容器
+	Answered  bool        `json:"answered"`  // 回答過「幾個人在玩」
 
 	rev int // 每次開關機加一，查狀態時用來發現「查到一半變了」
 }
 
 type usage struct {
-	mem         int
-	cpu         float64
+	dock.Usage
 	online, max int
 	asked       time.Time // 上次問幾個人在玩
+	check       string    // 上次連線測試的結果
+	ms          int
+	checked     int64
 }
 
 type Agent struct {
@@ -76,6 +81,7 @@ type Agent struct {
 	d    Docker
 	k    Disks
 	boot time.Time
+	now  func() time.Time
 
 	disk sync.Mutex     // 建硬碟一次一個，剩餘空間才算得準
 	bg   sync.WaitGroup // 背景的關機和重開
@@ -91,7 +97,10 @@ func New(ctx context.Context, cfg Config, d Docker, k Disks) (*Agent, error) {
 	if cfg.PoolMB <= 0 {
 		return nil, errors.New("沒有設定 MC_POOL_MB（遊戲可用的記憶體總額）")
 	}
-	a := &Agent{cfg: cfg, d: d, k: k, boot: bootTime(), recs: map[string]*record{},
+	if cfg.Retry == 0 {
+		cfg.Retry = 5 * time.Second
+	}
+	a := &Agent{cfg: cfg, d: d, k: k, boot: bootTime(), now: time.Now, recs: map[string]*record{},
 		busy: map[string]string{}, hold: map[string]bool{}, use: map[string]usage{}}
 	b, err := os.ReadFile(a.file())
 	if err == nil {
@@ -471,9 +480,10 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		if err != nil {
 			return st, false, false, err
 		}
-		st = spec.Status{ID: id, LastLines: []string{}}
+		st = spec.Status{ID: id, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
 		if i.Running {
-			st.StartedAt, st.MemUsedMB, st.CPUPercent = i.StartedAt, use.mem, use.cpu
+			st.StartedAt, st.MemUsedMB, st.CPUPercent = i.StartedAt, use.MemMB, use.CPU
+			st.NetRx, st.NetTx = use.Rx, use.Tx
 			st.Online, st.MaxPlayers = use.online, use.max
 		}
 		retry = false
@@ -689,11 +699,12 @@ func (a *Agent) Sample(ctx context.Context) {
 	}
 	var wg sync.WaitGroup
 	for id, st := range l {
+		wg.Go(func() { a.ask(ctx, id, st) })
 		if st.StartedAt == 0 {
 			continue
 		}
 		wg.Go(func() {
-			mem, cpu, err := a.d.Stats(ctx, id)
+			got, err := a.d.Stats(ctx, id)
 			if err != nil {
 				return
 			}
@@ -701,42 +712,80 @@ func (a *Agent) Sample(ctx context.Context) {
 			defer a.mu.Unlock()
 			if a.recs[id] != nil {
 				u := a.use[id]
-				u.mem, u.cpu = mem, cpu
+				u.Usage = got
 				a.use[id] = u
 			}
 		})
-		wg.Go(func() { a.ask(ctx, id, st.State == "running") })
 	}
 	wg.Wait()
 }
 
-// ask 每 30 秒問一次幾個人在玩。
-func (a *Agent) ask(ctx context.Context, id string, running bool) {
+// ask 每 30 秒直接問遊戲幾個人在玩；每 5 分鐘再照玩家的路徑（經過分流器、用網址）連一次。
+func (a *Agent) ask(ctx context.Context, id string, st spec.Status) {
+	running, now := st.State == "running", a.now()
 	a.mu.Lock()
 	r, u := a.recs[id], a.use[id]
-	due := r != nil && running && a.cfg.Ping != nil && time.Since(u.asked) > 28*time.Second
-	if r != nil && (due || !running) {
-		u.asked = time.Now()
-		if !running {
-			u.asked, u.online, u.max = time.Time{}, 0, 0
-		}
-		a.use[id] = u
-	}
-	a.mu.Unlock()
-	if !due {
+	if r == nil || a.cfg.Ping == nil {
+		a.mu.Unlock()
 		return
 	}
-	online, most, err := a.cfg.Ping(ctx, r.IP+":25565")
-	if err != nil {
-		online, most = 0, 0
+	// 開得好好的卻當掉：不管是停在錯誤，還是正在自動重開，都算連不上
+	down := r.Installed && (st.State == "error" || st.State == "starting" && r.Tries > 0)
+	due := running && time.Since(u.asked) > 28*time.Second
+	if due {
+		u.asked = time.Now()
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.recs[id] == r {
-		u := a.use[id]
-		u.online, u.max = online, most
-		a.use[id] = u
+	if !running {
+		u.asked, u.online, u.max = time.Time{}, 0, 0
+		if !down {
+			u.check, u.checked = "", 0 // 沒開的時候不測，也不算連不上
+		}
 	}
+	a.use[id] = u
+	ip, host, test := r.IP, r.Server.Name+routes.Domain, now.Unix()/300 != u.checked/300
+	a.mu.Unlock()
+
+	set := func(f func(r *record, u *usage)) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.recs[id] == r {
+			u := a.use[id]
+			f(r, &u)
+			a.use[id] = u
+		}
+	}
+	if due {
+		online, most, err := a.cfg.Ping(ctx, ip+":25565", "localhost")
+		set(func(r *record, u *usage) {
+			u.online, u.max = online, most
+			if err == nil && !r.Answered {
+				r.Answered = true
+				if err := a.save(); err != nil {
+					log.Print(err)
+				}
+			}
+		})
+	}
+	if a.cfg.Router == "" || !test || !running && !down {
+		return
+	}
+	ok, ms := false, 0
+	for i := 0; running && !ok && i < 2 && ctx.Err() == nil; i++ {
+		if i > 0 {
+			time.Sleep(a.cfg.Retry)
+		}
+		t0 := time.Now()
+		_, _, err := a.cfg.Ping(ctx, a.cfg.Router, host)
+		ok, ms = err == nil, max(1, int(time.Since(t0).Milliseconds()))
+	}
+	set(func(r *record, u *usage) {
+		switch {
+		case ok:
+			u.check, u.ms, u.checked = "ok", ms, now.Unix()
+		case r.Answered: // 從來沒回答過的（很舊的版本不會回）就不算
+			u.check, u.ms, u.checked = "fail", 0, now.Unix()
+		}
+	})
 }
 
 // Run 在背景量用量、清垃圾桶，直到 ctx 結束。

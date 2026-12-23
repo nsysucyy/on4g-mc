@@ -58,7 +58,15 @@ func (f *fake) Create(_ context.Context, sv spec.Server) error {
 			if up && h > 14 {
 				n = (at.YearDay()*7+h*5)%6 + h/20
 			}
-			f.db.AddSample(sv.ID, at, up, n)
+			st := spec.Status{State: "stopped"}
+			if up {
+				st = spec.Status{State: "running", Online: n, Check: "ok", CheckMS: 9 + i%7, CheckedAt: at.Unix(), StartedAt: at.Unix(),
+					NetRx: 2e5 + int64(n)*3e5, NetTx: 5e5 + int64(n)*5e6}
+				if at.YearDay()%5 == 0 && h == 13 || at.YearDay()%11 == 0 && i%9 == 0 {
+					st.Check, st.CheckMS = "fail", 0
+				}
+			}
+			f.db.AddSample(sv.ID, at, st)
 		}
 	}
 	return nil
@@ -116,6 +124,8 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 		case "running":
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = b.sv.MemMB*68/100, 38+float64(time.Now().Unix()%7), b.started.Unix()
 			st.Online, st.MaxPlayers = 2, 20
+			st.NetRx, st.NetTx = 3_100_000, 48_000_000
+			st.Check, st.CheckMS, st.CheckedAt = "ok", 12, time.Now().Unix()
 		case "installing":
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = 420, 96, b.started.Unix()
 		case "error":
