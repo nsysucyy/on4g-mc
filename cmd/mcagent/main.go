@@ -62,7 +62,8 @@ func main() {
 		log.Fatal(err)
 	}
 	cfg := agent.Config{Root: root, PoolMB: pool, Ping: mcping.Ping, Waker: env("MC_WAKER", "127.0.0.1:25571"), Idle: time.Duration(idle) * time.Minute, Router: env("MC_ROUTER", "127.0.0.1:25570"), Routes: env("MC_ROUTES", "/var/lib/on4g-mc/routes/routes.json")}
-	if reload := strings.Fields(env("MC_RELOAD", "systemctl reload on4g-mc-router")); reload[0] != "none" {
+	// 不等它做完：兩個服務一起重啟時，mc-router 要等 mcagent 停好才會開，等它就會互等到逾時（5 分鐘）
+	if reload := strings.Fields(env("MC_RELOAD", "systemctl reload --no-block on4g-mc-router")); reload[0] != "none" {
 		cfg.Reload = func() error { return run(reload[0], reload[1:]...) }
 	}
 	a, err := agent.New(ctx, cfg, dock.New(env("MC_DOCKER", "/var/run/docker.sock")), disk.New(root, reserve, run))

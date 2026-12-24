@@ -55,8 +55,8 @@ done
 
 systemctl daemon-reload
 systemctl enable -q on4g-mc-firewall on4g-mcagent on4g-mcweb on4g-mc-router on4g-mc-mail.timer
-systemctl restart on4g-mc-firewall
-systemctl restart on4g-mc-router on4g-mcagent on4g-mcweb # 遊戲容器不受影響；mc-router 重啟會讓玩家斷線一次
+# 一次講完：防火牆重啟會連帶重啟 mcagent，分兩次下會讓它剛開就又被關。遊戲容器不受影響；mc-router 重啟會讓玩家斷線一次
+systemctl restart on4g-mc-firewall on4g-mc-router on4g-mcagent on4g-mcweb
 systemctl restart on4g-mc-mail.timer
 sleep 5
 systemctl reload on4g-mc-router # 保險：啟動途中的重讀可能被略過
