@@ -44,6 +44,8 @@ type Disks interface {
 	Create(id string, gb int) (string, error)
 	Mount(id string) (string, error)
 	Trash(id string) error
+	Untrash(id string) error
+	Trashed() map[string]time.Time // 垃圾桶裡的，各自留到什麼時候
 	Purge(now time.Time) ([]string, error)
 	FreeGB() int
 }
@@ -63,16 +65,17 @@ type Config struct {
 type record struct {
 	Server    spec.Server `json:"server"`
 	IP        string      `json:"ip"`
-	Installed bool        `json:"installed"` // 至少成功開起來過一次
-	Halted    bool        `json:"halted"`    // 是使用者自己關的
-	Slept     bool        `json:"slept"`     // 太久沒人玩，自動關機的
-	Waking    bool        `json:"waking"`    // 從休眠叫醒，還沒開好
-	Boot      int         `json:"boot"`      // 上次開機花幾秒，給頁面倒數用
-	Drop      bool        `json:"drop"`      // 建立或刪除做到一半；下次啟動時清掉
-	Tries     int         `json:"tries"`     // 失敗後自動重試了幾次
-	Stale     bool        `json:"stale"`     // 設定改過，下次開機要重建容器
-	Quiet     bool        `json:"quiet"`     // 打包中，遊戲暫停寫入硬碟
-	Answered  bool        `json:"answered"`  // 回答過「幾個人在玩」
+	Installed bool        `json:"installed"`     // 至少成功開起來過一次
+	Halted    bool        `json:"halted"`        // 是使用者自己關的
+	Slept     bool        `json:"slept"`         // 太久沒人玩，自動關機的
+	Waking    bool        `json:"waking"`        // 從休眠叫醒，還沒開好
+	Boot      int         `json:"boot"`          // 上次開機花幾秒，給頁面倒數用
+	Drop      bool        `json:"drop"`          // 建立或刪除做到一半；下次啟動時清掉
+	Bin       bool        `json:"bin,omitempty"` // 是刪掉的（不是沒建成），可以從垃圾桶還原
+	Tries     int         `json:"tries"`         // 失敗後自動重試了幾次
+	Stale     bool        `json:"stale"`         // 設定改過，下次開機要重建容器
+	Quiet     bool        `json:"quiet"`         // 打包中，遊戲暫停寫入硬碟
+	Answered  bool        `json:"answered"`      // 回答過「幾個人在玩」
 
 	Dirty       bool   `json:"dirty"`        // 上次備份以後開過，世界可能變了
 	NextBackup  int64  `json:"next_backup"`  // 下次自動備份的時間；0 是還沒備份過，馬上備份
@@ -297,8 +300,7 @@ func (a *Agent) build(ctx context.Context, r *record) error {
 
 // clear 收掉容器、硬碟和紀錄。沒收乾淨就留著紀錄，之後可以再刪一次。
 func (a *Agent) clear(ctx context.Context, id string) error {
-	a.dropFiles(id)
-	err := a.d.Remove(ctx, id)
+	err := errors.Join(a.dropFiles(id), a.d.Remove(ctx, id))
 	if err == nil {
 		err = a.k.Trash(id)
 	}
@@ -560,7 +562,7 @@ func (a *Agent) Drain() {
 	a.bg.Wait()
 }
 
-// Delete 等遊戲關好才刪；硬碟進垃圾桶，7 天後才真的刪。
+// Delete 等遊戲關好才刪；硬碟、設定和備份進垃圾桶，7 天內可以還原。
 func (a *Agent) Delete(ctx context.Context, id string) error {
 	ctx = context.WithoutCancel(ctx)
 	a.mu.Lock()
@@ -578,7 +580,7 @@ func (a *Agent) Delete(ctx context.Context, id string) error {
 	}
 	a.mu.Lock()
 	if err == nil {
-		r.Drop = true // 從這裡開始不能回頭
+		r.Bin, r.Drop = r.Bin || !r.Drop, true // 從這裡開始不能回頭
 		err = a.save()
 	}
 	if err != nil {
@@ -1080,9 +1082,7 @@ func (a *Agent) Run(ctx context.Context) {
 			a.backups()
 		case <-purge.C:
 			a.purgeBundles(time.Now())
-			if ids, err := a.k.Purge(time.Now()); err != nil || len(ids) > 0 {
-				log.Printf("清垃圾桶：%v %v", ids, err)
-			}
+			a.purge(time.Now())
 		}
 	}
 }

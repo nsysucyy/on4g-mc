@@ -175,6 +175,7 @@ dialog::backdrop { background: rgb(10 16 22 / .65); }
 #toast:empty { display: none; }
 
 .files { display: grid; gap: 14px; } .files > * { min-width: 0; }
+.trash .lines > * { align-items: center; padding: 6px 0; } .trash .lines > * > :first-child { flex: 1 1 8em; min-width: 0; }
 .path { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 button.plain { background: none; box-shadow: none; color: inherit; padding: 8px 4px; text-decoration: underline; text-underline-offset: 3px; font-weight: 400; overflow-wrap: anywhere; text-align: left; }
 .deep button.plain { color: #a9c6ff; }

@@ -134,7 +134,7 @@ func TestBackup(t *testing.T) {
 		t.Error("成功就不用再顯示上次的錯誤")
 	}
 
-	// 別台不能拿；刪除伺服器時一起刪
+	// 別台不能拿；刪除伺服器後先留著，還原時還用得到（7 天後清掉看 TestTrashPurge）
 	if _, _, err := w.a.OpenBackup(id, 5); err == nil {
 		t.Error("沒有這一份")
 	}
@@ -142,8 +142,8 @@ func TestBackup(t *testing.T) {
 		t.Error(err)
 	}
 	must(t, w.a.Delete(ctx, id))
-	if _, err := os.Stat(filepath.Join(w.cfg.Root, "backup", id)); !os.IsNotExist(err) {
-		t.Error("刪除後還留著")
+	if _, err := os.Stat(filepath.Join(w.cfg.Root, "backup", id)); err != nil {
+		t.Error("備份不見了：", err)
 	}
 }
 

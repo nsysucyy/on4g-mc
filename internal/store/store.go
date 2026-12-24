@@ -340,16 +340,11 @@ func (s *Store) create(sv spec.Server, limited bool) error {
 	if err != nil {
 		return err
 	}
-	if limited && (used.MemMB+sv.MemMB > limit.MemMB ||
-		used.DiskGB+sv.DiskGB > limit.DiskGB || used.CPU+sv.CPU > limit.CPU+eps) {
+	if limited && !fits(limit, used, sv) {
 		return ErrQuota
 	}
-	var taken int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM servers WHERE name=? AND deleted_at IS NULL`, sv.Name).Scan(&taken); err != nil {
+	if err := free(tx, sv.Name); err != nil {
 		return err
-	}
-	if taken > 0 {
-		return ErrNameTaken
 	}
 	players, err := json.Marshal(sv.Players)
 	if err != nil {
@@ -386,8 +381,11 @@ func (s *Store) Server(id string) (spec.Server, error) {
 
 // Servers 列出某人的伺服器；owner 空白就是全部。
 func (s *Store) Servers(owner string) ([]spec.Server, error) {
-	rows, err := s.db.Query(`SELECT `+serverCols+` FROM servers
-		WHERE deleted_at IS NULL AND (?1='' OR owner=?1) ORDER BY created_at, name`, owner)
+	return s.servers(`deleted_at IS NULL AND (?1='' OR owner=?1) ORDER BY created_at, name`, owner)
+}
+
+func (s *Store) servers(where, owner string) ([]spec.Server, error) {
+	rows, err := s.db.Query(`SELECT `+serverCols+` FROM servers WHERE `+where, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -448,6 +446,56 @@ func (s *Store) Room(sv spec.Server) (spec.Size, error) { return room(s.db, sv) 
 func room(q querier, sv spec.Server) (most spec.Size, err error) {
 	limit, used, err := quota(q, sv.Owner)
 	return spec.Size{MemMB: max(sv.MemMB, limit.MemMB-used.MemMB+sv.MemMB), CPU: max(sv.CPU, limit.CPU-used.CPU+sv.CPU)}, err
+}
+
+// fits：加上這台會不會超過額度。
+func fits(limit, used Quota, sv spec.Server) bool {
+	return used.MemMB+sv.MemMB <= limit.MemMB && used.DiskGB+sv.DiskGB <= limit.DiskGB && used.CPU+sv.CPU <= limit.CPU+eps
+}
+
+func free(q querier, name string) error {
+	var taken int
+	err := q.QueryRow(`SELECT COUNT(*) FROM servers WHERE name=? AND deleted_at IS NULL`, name).Scan(&taken)
+	if err == nil && taken > 0 {
+		return ErrNameTaken
+	}
+	return err
+}
+
+// Trash 列出某人刪掉的伺服器，最近刪的在前；owner 空白就是全部。檔案還在不在要問主機。
+func (s *Store) Trash(owner string) ([]spec.Server, error) {
+	return s.servers(`deleted_at IS NOT NULL AND (?1='' OR owner=?1) ORDER BY deleted_at DESC, name`, owner)
+}
+
+func (s *Store) Deleted(id string) (spec.Server, error) {
+	return scanServer(s.db.QueryRow(`SELECT `+serverCols+` FROM servers WHERE id=? AND deleted_at IS NOT NULL`, id))
+}
+
+// Undelete 把刪掉的放回名單，可以換名字。跟開新的一樣要有額度；limited 是 false 就不看（管理員）。
+func (s *Store) Undelete(id, name string, limited bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	sv, err := scanServer(tx.QueryRow(`SELECT `+serverCols+` FROM servers WHERE id=? AND deleted_at IS NOT NULL`, id))
+	if err != nil {
+		return err
+	}
+	limit, used, err := quota(tx, sv.Owner)
+	if err != nil {
+		return err
+	}
+	if limited && !fits(limit, used, sv) {
+		return ErrQuota
+	}
+	if err := free(tx, name); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE servers SET deleted_at=NULL, name=?, broke=0 WHERE id=?`, name, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteServer(id string) error {

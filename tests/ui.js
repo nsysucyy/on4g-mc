@@ -369,6 +369,33 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await del.getByRole('button', { name: '刪除' }).click();
     await p.getByText('還沒有伺服器').waitFor();
     check(true, size + '｜刪除後回到清單');
+    const bin = p.locator('.trash');
+    check(/還留 7 天/.test(await bin.innerText()), size + '｜垃圾桶寫還留幾天');
+    await look(p, '40 垃圾桶');
+    const again = u + '-two', other = await open('boss'); // 名字被別人拿走
+    const made = await other.evaluate(async n => (await fetch('/api/servers', { method: 'POST', body: JSON.stringify({ name: n, kind: 'vanilla', version: '1.21.1', pack: '', mem_mb: 1024, disk_gb: 5, cpu: .5, players: [], open: true, eula: true }) })).json(), name);
+    await bin.getByRole('button', { name: '還原 ' + name }).click();
+    const back = p.getByRole('dialog');
+    check(/跟以前一樣/.test(await back.innerText()), size + '｜還原：不改名字網址不變');
+    await back.getByRole('button', { name: '還原' }).click();
+    await back.getByText('這個名字有人用了').waitFor();
+    await back.getByLabel('名字').fill(again);
+    check((await back.innerText()).includes(again + '.mc.onlte.com'), size + '｜還原：換名字會寫新網址');
+    check(await back.getByRole('alert').isHidden(), size + '｜還原：重打名字後，舊的錯誤訊息收起來');
+    await look(p, '41 還原');
+    await back.getByRole('button', { name: '還原' }).click();
+    await p.getByText('還原好了').waitFor();
+    await p.locator('.hero').getByText('已關機').waitFor();
+    check((await p.locator('.addr').innerText()).includes(again) && await p.locator('.hero').getByRole('button', { name: '開機' }).count() > 0, size + '｜還原後是新名字、關機，可以開機');
+    await other.evaluate(([id, n]) => fetch(`/api/servers/${id}/delete`, { method: 'POST', body: JSON.stringify({ name: n }) }), [made.id, name]);
+    await other.goto(base + '/#/admin');
+    await other.locator('.trash').waitFor();
+    check(/boss/.test(await other.locator('.trash').innerText()), size + '｜管理頁的垃圾桶寫是誰的');
+    await look(other, '42 管理頁垃圾桶');
+    await other.context().close();
+    await p.evaluate(([id, n]) => fetch(`/api/servers/${id}/delete`, { method: 'POST', body: JSON.stringify({ name: n }) }), [p.url().split('/').pop(), again]);
+    await p.goto(base + '/#/');
+    await p.getByText('還沒有伺服器').waitFor();
 
     // 免申請額度關掉：新來的人要先申請
     const freeForm = boss.locator('form', { hasText: '不用申請就能開' });

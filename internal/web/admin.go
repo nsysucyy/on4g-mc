@@ -29,12 +29,17 @@ func (s *Web) overview(w http.ResponseWriter, r *http.Request, m me) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Wait)
 	defer cancel()
 	v, notice := s.views(ctx, list)
+	bin, err := s.trash(ctx, "")
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	host, err := s.api.Host(ctx)
 	if err != nil && notice == "" {
 		message(err)
 		notice = agentclient.ErrDown.Error()
 	}
-	s.json(w, 200, map[string]any{"host": host, "servers": v, "users": users, "audit": audit,
+	s.json(w, 200, map[string]any{"host": host, "servers": v, "trash": bin, "users": users, "audit": audit,
 		"notice": notice, "default_quota": DefaultQuota, "auto": auto})
 }
 

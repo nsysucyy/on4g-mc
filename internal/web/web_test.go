@@ -32,7 +32,8 @@ type fakeAPI struct {
 	calls []string
 	fail  map[string]error // 動作 → 錯誤；"*" 是全部
 	logs  func() io.ReadCloser
-	hang  bool // 接了連線但不回應
+	bin   map[string]int64 // 垃圾桶：編號 → 留到什麼時候
+	hang  bool             // 接了連線但不回應
 }
 
 func (f *fakeAPI) do(ctx context.Context, act, id string) error {
@@ -69,6 +70,16 @@ func (f *fakeAPI) Start(ctx context.Context, id string) error {
 func (f *fakeAPI) Stop(ctx context.Context, id string) error    { return f.do(ctx, "stop", id) }
 func (f *fakeAPI) Restart(ctx context.Context, id string) error { return f.do(ctx, "restart", id) }
 func (f *fakeAPI) Delete(ctx context.Context, id string) error  { return f.do(ctx, "delete", id) }
+func (f *fakeAPI) Trash(ctx context.Context) (map[string]int64, error) {
+	return f.bin, f.do(ctx, "trash", "")
+}
+func (f *fakeAPI) Undelete(ctx context.Context, id, name string) error {
+	err := f.do(ctx, "undelete "+name, id)
+	if err == nil {
+		f.set(id, "stopped")
+	}
+	return err
+}
 func (f *fakeAPI) List(ctx context.Context) (map[string]spec.Status, error) {
 	if err := f.do(ctx, "list", ""); err != nil {
 		return nil, err
@@ -378,6 +389,106 @@ func TestDelete(t *testing.T) {
 	s.ok("amy", "POST", "/api/servers/"+id+"/delete", `{"name":"one"}`)
 	if c, _ := s.call("amy", "GET", "/api/servers/"+id, ""); c != 404 {
 		t.Error(c)
+	}
+}
+
+func (s *site) trash(who string) (out []string) {
+	s.t.Helper()
+	for _, x := range s.ok(who, "GET", "/api/servers", "")["trash"].([]any) {
+		m := x.(map[string]any)
+		out = append(out, fmt.Sprint(m["name"], " ", m["until"]))
+	}
+	return
+}
+
+func TestUndelete(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.approve("bob")
+	id, gone := s.create("amy", "one"), s.create("amy", "old")
+	for x, name := range map[string]string{id: "one", gone: "old"} {
+		s.ok("amy", "POST", "/api/servers/"+x+"/delete", `{"name":"`+name+`"}`)
+	}
+	s.api.st = map[string]spec.Status{}
+	s.api.bin = map[string]int64{id: 7000, "ffffffffffff": 1} // old 已經滿 7 天清掉了
+	if l := s.trash("amy"); !slices.Equal(l, []string{"one 7000"}) {
+		t.Error(l)
+	}
+	if l := s.trash("bob"); len(l) != 0 {
+		t.Error("看到別人的：", l)
+	}
+	if l := s.ok("boss", "GET", "/api/admin/overview", "")["trash"].([]any); len(l) != 1 || l[0].(map[string]any)["owner"] != "amy" {
+		t.Error(l)
+	}
+	path := "/api/trash/" + id + "/undelete"
+	for who, want := range map[string]int{"bob": 404, "": 401} {
+		if c, _ := s.call(who, "POST", path, `{"name":"one"}`); c != want {
+			t.Errorf("%q：%d", who, c)
+		}
+	}
+	if c, _ := s.call("amy", "POST", path, `{"name":"../x"}`); c != 400 {
+		t.Error(c)
+	}
+	if c, m := s.call("amy", "POST", "/api/trash/"+gone+"/undelete", `{"name":"old"}`); c != 404 || !strings.Contains(m["error"].(string), "清掉") {
+		t.Error(c, m)
+	}
+	s.create("bob", "one")
+	if c, m := s.call("amy", "POST", path, `{"name":"one"}`); c != 409 {
+		t.Error("名字被拿走了：", c, m)
+	}
+	if m := s.ok("amy", "POST", path, `{"name":"one-b"}`); m["id"] != id {
+		t.Error(m)
+	}
+	if !slices.Contains(s.api.seen(), "undelete one-b "+id) {
+		t.Error(s.api.seen())
+	}
+	if m := s.ok("amy", "GET", "/api/servers/"+id, ""); m["name"] != "one-b" || m["state"] != "stopped" {
+		t.Error(m)
+	}
+	if l := s.trash("amy"); len(l) != 0 {
+		t.Error("還原好了就不在垃圾桶：", l)
+	}
+	if c, _ := s.call("amy", "POST", path, `{"name":"one-b"}`); c != 404 {
+		t.Error("還原兩次：", c)
+	}
+}
+
+// 主機沒還原成功，名單和額度要退回去，之後還能再試。
+func TestUndeleteFails(t *testing.T) {
+	for _, down := range []bool{false, true} {
+		s := setup(t)
+		s.approve("amy")
+		id := s.create("amy", "one")
+		s.ok("amy", "POST", "/api/servers/"+id+"/delete", `{"name":"one"}`)
+		s.api.bin = map[string]int64{id: 7000}
+		s.api.fail["undelete one"], s.api.fail["delete"] = spec.Say("主機硬碟空間不夠了"), agentclient.ErrNotFound
+		want := 400
+		if down { // 回應沒收到：主機可能已經還原了，也可能沒有
+			s.api.fail["undelete one"], s.api.fail["delete"], want = agentclient.ErrDown, agentclient.ErrDown, 503
+		}
+		if c, m := s.call("amy", "POST", "/api/trash/"+id+"/undelete", `{"name":"one"}`); c != want {
+			t.Error(c, m)
+		}
+		s.api.fail = map[string]error{}
+		s.h.Enforce(context.Background())
+		if l, _ := s.db.Servers(""); len(l) != 0 {
+			t.Error("要退回垃圾桶：", l)
+		}
+		if l := s.trash("amy"); len(l) != 1 {
+			t.Error(l)
+		}
+		s.ok("amy", "POST", "/api/trash/"+id+"/undelete", `{"name":"one"}`)
+	}
+}
+
+// 問不到垃圾桶時，伺服器清單照樣要看得到。
+func TestTrashDown(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.create("amy", "one")
+	s.api.fail["trash"] = agentclient.ErrDown
+	if m := s.ok("amy", "GET", "/api/servers", ""); len(m["servers"].([]any)) != 1 || len(m["trash"].([]any)) != 0 {
+		t.Error(m)
 	}
 }
 

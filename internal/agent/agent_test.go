@@ -139,6 +139,8 @@ type fakeDisk struct {
 	data          string // Mount 給的資料夾
 	free          int
 	onTrash       func()
+	purge         []string // 下次清垃圾桶時，這幾台滿 7 天了
+	noMount       bool
 }
 
 func (f *fakeDisk) Create(id string, _ int) (string, error) {
@@ -148,6 +150,9 @@ func (f *fakeDisk) Create(id string, _ int) (string, error) {
 	return "/data/" + id, nil
 }
 func (f *fakeDisk) Mount(id string) (string, error) {
+	if f.noMount {
+		return "", errors.New("掛不起來")
+	}
 	f.mounts++
 	if f.data != "" {
 		return f.data, nil
@@ -164,8 +169,34 @@ func (f *fakeDisk) Trash(id string) error {
 	f.trashed = append(f.trashed, id)
 	return nil
 }
-func (f *fakeDisk) Purge(time.Time) ([]string, error) { return nil, nil }
-func (f *fakeDisk) FreeGB() int                       { return cmp.Or(f.free, 100) }
+func (f *fakeDisk) Untrash(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Contains(f.trashed, id) {
+		return errors.New("垃圾桶裡沒有")
+	}
+	f.trashed = slices.DeleteFunc(f.trashed, func(x string) bool { return x == id })
+	f.live = append(f.live, id)
+	return nil
+}
+func (f *fakeDisk) Trashed() map[string]time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := map[string]time.Time{}
+	for _, id := range f.trashed {
+		m[id] = time.Unix(7000, 0)
+	}
+	return m
+}
+func (f *fakeDisk) Purge(time.Time) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gone := f.purge
+	f.trashed = slices.DeleteFunc(f.trashed, func(x string) bool { return slices.Contains(gone, x) })
+	f.purge = nil
+	return gone, nil
+}
+func (f *fakeDisk) FreeGB() int { return cmp.Or(f.free, 100) }
 
 type world struct {
 	a      *Agent

@@ -234,6 +234,52 @@ func TestConcurrentCreate(t *testing.T) {
 	}
 }
 
+func TestUndelete(t *testing.T) {
+	s := open(t)
+	approved(t, s, "amy", wide)
+	approved(t, s, "bob", wide)
+	one, two := server(1, "amy", "one", 4096), server(2, "amy", "two", 4096)
+	must(t, s.CreateServer(one))
+	if l, err := s.Trash(""); err != nil || len(l) != 0 {
+		t.Error("沒刪的不在垃圾桶：", l, err)
+	}
+	if err := s.Undelete(one.ID, "one", true); !errors.Is(err, ErrNotFound) {
+		t.Error("沒刪的不能還原：", err)
+	}
+	must(t, s.DeleteServer(one.ID))
+	if sv, err := s.Deleted(one.ID); err != nil || sv.Owner != "amy" || sv.Name != "one" {
+		t.Error(sv, err)
+	}
+	if l, _ := s.Trash("bob"); len(l) != 0 {
+		t.Error("看到別人的：", l)
+	}
+	if l, _ := s.Trash("amy"); len(l) != 1 || l[0].ID != one.ID {
+		t.Error(l)
+	}
+	must(t, s.CreateServer(two))
+	if err := s.Undelete(one.ID, "one", true); !errors.Is(err, ErrQuota) {
+		t.Error("還原也要看額度：", err)
+	}
+	must(t, s.DeleteServer(two.ID))
+	must(t, s.CreateServer(server(3, "bob", "one", 1024)))
+	if err := s.Undelete(one.ID, "one", true); !errors.Is(err, ErrNameTaken) {
+		t.Error("名字被拿走了：", err)
+	}
+	must(t, s.Undelete(one.ID, "one-b", true))
+	if sv, err := s.Server(one.ID); err != nil || sv.Name != "one-b" || sv.MemMB != 4096 || !slices.Equal(sv.Players, one.Players) {
+		t.Error(sv, err)
+	}
+	if err := s.Undelete(two.ID, "two", true); !errors.Is(err, ErrQuota) {
+		t.Error(err)
+	}
+	must(t, s.Undelete(two.ID, "two", false)) // 管理員不看額度
+	must(t, s.DeleteServer(two.ID))
+	must(t, s.Decide("boss", "amy", "suspend", "吵", Quota{}))
+	if err := s.Undelete(two.ID, "two", true); !errors.Is(err, ErrSuspended) {
+		t.Error(err)
+	}
+}
+
 func TestNameReuse(t *testing.T) {
 	s := open(t)
 	approved(t, s, "amy", wide)

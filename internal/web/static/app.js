@@ -238,12 +238,40 @@ function listPage() {
       denied(), room(),
       d.servers.length ? h('div', { class: 'worlds' }, d.servers.map(world))
         : h('div', { class: 'stack' }, h('p', {}, '還沒有伺服器。貼上模組包連結或選原版，幾分鐘後就能連進去。')),
+      trash(d.trash),
     ].filter(Boolean));
     if (focus) box.querySelector(`a[href="${focus}"]`)?.focus({ preventScroll: true });
   };
   page.replaceChildren(box);
   load();
   every(5, load);
+}
+
+// trash 是刪掉的伺服器，7 天內可以還原。管理頁會多寫是誰的
+function trash(list, who) {
+  const days = t => { const n = (t - nowSec()) / 86400; return n > 1 ? `還留 ${Math.ceil(n)} 天` : '今天會清掉'; };
+  return list?.length > 0 && h('section', { class: 'trash' }, h('h2', {}, '垃圾桶'),
+    h('p', { class: 'hint' }, '刪掉的伺服器會留 7 天，世界、模組和備份都還在。'),
+    h('div', { class: 'lines' }, list.map(x => h('div', {}, h('span', {}, x.name),
+      h('span', { class: 'row' }, h('span', { class: 'hint' }, (who ? x.owner + '，' : '') + days(x.until)),
+        h('button', { type: 'button', class: 'quiet', 'aria-label': '還原 ' + x.name, onclick: () => undelete(x) }, '還原'))))));
+}
+
+function undelete(x) {
+  const name = h('input', { id: 'undelete', maxLength: 20, autocapitalize: 'none', autocomplete: 'off', spellcheck: false, value: x.name, oninput: () => sync() });
+  const hint = h('p', { class: 'hint' }), err = h('p', { class: 'alert', role: 'alert', hidden: true }), yes = h('button', {}, '還原');
+  const sync = () => { err.hidden = true; hint.textContent = name.value.trim() === x.name ? '名字不改的話，網址跟以前一樣。' : `網址會變成 ${name.value.trim().toLowerCase()}.mc.onlte.com，記得跟朋友說。`; };
+  const d = h('dialog', { onclose: () => d.remove() }, h('form', { class: 'stack', noValidate: true, onsubmit: async e => {
+    e.preventDefault();
+    err.hidden = yes.disabled = true;
+    try { await api(`/trash/${x.id}/undelete`, { name: name.value.trim() }); d.close(); toast('還原好了，按「開機」就能玩'); location.hash = '#/s/' + x.id; }
+    catch (r) { err.textContent = r.message; err.hidden = yes.disabled = false; }
+  } }, h('h2', {}, '還原 ' + x.name), h('p', {}, '世界、模組和備份都會回來。'),
+  h('div', { class: 'field' }, h('label', { for: 'undelete' }, '名字'), name, hint), err,
+  h('div', { class: 'row' }, yes, h('button', { type: 'button', class: 'quiet', onclick: () => d.close() }, '先不要'))));
+  sync();
+  document.body.append(d);
+  d.showModal();
 }
 
 function world(v) {
@@ -577,7 +605,7 @@ function serverPage(id) {
         });
       } }, box, err, h('div', {}, h('button', {}, '儲存'))));
       setBox.append(
-        h('div', { class: 'bye' }, h('p', { class: 'note' }, '刪除後網址馬上失效，檔案會先留 7 天，要救回來請找管理員。'),
+        h('div', { class: 'bye' }, h('p', { class: 'note' }, '刪除後網址馬上失效，檔案會先留 7 天，後悔的話可以到「我的伺服器」最下面還原。'),
           h('button', { type: 'button', class: 'danger', onclick: () => remove(v) }, '刪除這台')));
     }
     listen(v);
@@ -675,7 +703,7 @@ function remove(v) {
     catch (x) { toast(x.message); yes.textContent = '刪除'; yes.disabled = false; }
   } }, '刪除');
   const d = h('dialog', { onclose: () => d.remove() }, h('div', { class: 'stack' }, h('h2', {}, '刪除 ' + v.name),
-    h('p', {}, `輸入 ${v.name} 確認。伺服器會關機，網址馬上失效。`), input,
+    h('p', {}, `輸入 ${v.name} 確認。伺服器會關機，網址馬上失效。7 天內可以還原。`), input,
     h('div', { class: 'row' }, yes, h('button', { type: 'button', class: 'quiet', onclick: () => d.close() }, '先不要'))));
   document.body.append(d);
   d.showModal();
@@ -718,7 +746,7 @@ function sure(title, text, yes, label = '刪除', cls = 'danger') {
 }
 
 // ---- 管理
-const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', alert: '改出錯通知', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', resize: '改大小', update: '更新模組包', rollback: '換回上一版', delete: '刪除', command: '下指令' };
+const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', alert: '改出錯通知', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', resize: '改大小', update: '更新模組包', rollback: '換回上一版', delete: '刪除', undelete: '還原', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };
@@ -761,6 +789,7 @@ async function adminPage() {
     })),
     h('section', {}, h('h2', {}, '全部伺服器'), d.servers.length ? h('div', { class: 'lines' }, d.servers.map(v =>
       h('div', {}, h('a', { href: '#/s/' + v.id }, v.name), h('span', { class: 'row' }, h('span', { class: 'hint' }, `${v.owner}，${gb(v.mem_mb)}`), stateTag(v.state))))) : h('p', { class: 'hint' }, '還沒有人開。')),
+    trash(d.trash, true),
     h('section', {}, h('h2', {}, '使用者'), rest.map(u => {
       const [grid, quota] = quotaForm(u.quota.mem_mb ? u.quota : d.default_quota), [r, rBox] = reasonField('停權的原因');
       return h('div', { class: 'person' }, h('details', {}, h('summary', {}, h('b', {}, u.username),

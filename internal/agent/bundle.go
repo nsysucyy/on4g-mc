@@ -231,8 +231,9 @@ func (a *Agent) OpenBundle(id string) (*os.File, time.Time, error) {
 	return f, st.ModTime(), nil
 }
 
-// dropFiles 停下這台的打包或備份，並刪掉做好的檔案。
-func (a *Agent) dropFiles(id string) {
+// dropFiles 停下這台的打包或備份，並刪掉打包好的檔案。
+// 可以還原的，把設定放進垃圾桶、備份留著；沒建成的就不留了。
+func (a *Agent) dropFiles(id string) error {
 	a.mu.Lock()
 	j := a.job
 	a.mu.Unlock()
@@ -241,10 +242,13 @@ func (a *Agent) dropFiles(id string) {
 		<-j.done
 	}
 	os.Remove(a.zip(id))
-	os.RemoveAll(a.backupDir(id))
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	delete(a.failed, id)
-	a.mu.Unlock()
+	if r := a.recs[id]; r != nil && r.Bin {
+		return a.bin(r)
+	}
+	return os.RemoveAll(a.backupDir(id))
 }
 
 func (a *Agent) purgeBundles(now time.Time) {

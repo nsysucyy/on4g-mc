@@ -131,7 +131,12 @@ func (s *Web) list(w http.ResponseWriter, r *http.Request, m me) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.Wait)
 	defer cancel()
 	v, notice := s.views(ctx, l)
-	out := map[string]any{"servers": v, "notice": notice, "free_mb": 0}
+	bin, err := s.trash(ctx, m.Username)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := map[string]any{"servers": v, "notice": notice, "free_mb": 0, "trash": bin}
 	if h, err := s.api.Host(ctx); err == nil {
 		out["free_mb"] = max(h.PoolMB-h.UsedMB, 0)
 		if m.Admin { // 管理員沒有額度，開服頁改用主機大小當上限

@@ -94,6 +94,7 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 		s.mux.HandleFunc("POST /api/servers/{id}/"+act, s.server(true, s.power(act)))
 	}
 	s.mux.HandleFunc("POST /api/servers/{id}/delete", s.server(true, s.remove))
+	s.mux.HandleFunc("POST /api/trash/{id}/undelete", s.user(s.undelete))
 	s.mux.HandleFunc("POST /api/servers/{id}/command", s.server(true, s.command))
 	s.mux.HandleFunc("POST /api/servers/{id}/access", s.server(true, s.access))
 	s.mux.HandleFunc("POST /api/servers/{id}/size", s.server(true, s.resize))

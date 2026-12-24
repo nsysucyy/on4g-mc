@@ -98,7 +98,7 @@ func TestBadID(t *testing.T) {
 	for _, bad := range []string{"", "../x", "0123456789AB", "0123456789ab/.."} {
 		_, e1 := d.Create(bad, 5)
 		_, e2 := d.Mount(bad)
-		if e1 == nil || e2 == nil || d.Trash(bad) == nil {
+		if e1 == nil || e2 == nil || d.Trash(bad) == nil || d.Untrash(bad) == nil {
 			t.Errorf("%q 應該被拒絕", bad)
 		}
 	}
@@ -133,6 +133,50 @@ func TestTrashAndPurge(t *testing.T) {
 		t.Errorf("%v %v", got, err)
 	}
 	if f := files(t, root); !slices.Equal(f, []string{"trash/" + young + ".img"}) {
+		t.Error(f)
+	}
+}
+
+// 從垃圾桶拿回來：同一個檔案回到原位，之後不會被當成垃圾清掉。
+func TestUntrash(t *testing.T) {
+	d, _, root := setup(t, 0)
+	if _, err := d.Create(id, 5); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(filepath.Join(root, "img", id+".img"))
+	if err := d.Trash(id); err != nil {
+		t.Fatal(err)
+	}
+	if left := time.Until(d.Trashed()[id]); left < 7*24*time.Hour-time.Minute || left > 7*24*time.Hour {
+		t.Errorf("還會留 %v", left)
+	}
+	if err := d.Untrash(id); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(filepath.Join(root, "img", id+".img"))
+	if err != nil || !os.SameFile(before, after) || len(d.Trashed()) != 0 {
+		t.Errorf("%v %v", err, d.Trashed())
+	}
+	if gone, err := d.Purge(time.Now().Add(999 * time.Hour)); err != nil || len(gone) != 0 {
+		t.Error(gone, err)
+	}
+	if d.Untrash(id) == nil {
+		t.Error("垃圾桶裡沒有的，要說沒有")
+	}
+}
+
+// 丟掉以後空間可能已經分給別人了，拿回來一樣要放得下。
+func TestUntrashNeedsSpace(t *testing.T) {
+	d, _, root := setup(t, 0)
+	if _, err := d.Create(id, 5); err != nil {
+		t.Fatal(err)
+	}
+	d.Trash(id)
+	d.reserve = 1 << 30
+	if err := d.Untrash(id); err == nil || !strings.Contains(err.Error(), "空間不夠") {
+		t.Error(err)
+	}
+	if f := files(t, root); !slices.Equal(f, []string{"trash/" + id + ".img"}) {
 		t.Error(f)
 	}
 }

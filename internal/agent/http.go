@@ -81,6 +81,7 @@ func Handler(a *Agent) http.Handler {
 		h, err := a.Host(r.Context())
 		reply(w, h, err)
 	})
+	m.HandleFunc("GET /v1/trash", func(w http.ResponseWriter, r *http.Request) { reply(w, a.Trash(), nil) })
 	m.HandleFunc("POST /v1/servers", func(w http.ResponseWriter, r *http.Request) {
 		var sv spec.Server
 		err := decode(r, &sv)
@@ -110,6 +111,14 @@ func Handler(a *Agent) http.Handler {
 	})
 	each("DELETE /v1/servers/{id}", func(w http.ResponseWriter, r *http.Request, id string) {
 		reply(w, ok, a.Delete(r.Context(), id))
+	})
+	each("POST /v1/trash/{id}/undelete", func(w http.ResponseWriter, r *http.Request, id string) {
+		var in struct{ Name string }
+		err := decode(r, &in)
+		if err == nil {
+			err = a.Undelete(r.Context(), id, in.Name)
+		}
+		reply(w, ok, err)
 	})
 	each("POST /v1/servers/{id}/command", func(w http.ResponseWriter, r *http.Request, id string) {
 		var in struct{ Line string }

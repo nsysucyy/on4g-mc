@@ -43,4 +43,13 @@ func TestLiveFull(t *testing.T) {
 	if mounted(dir) {
 		t.Error("還掛著")
 	}
+	if err := d.Untrash(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Mount(id); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "big")); err != nil || st.Size() < 4<<30 {
+		t.Error("拿回來要跟丟掉前一樣：", st, err)
+	}
 }

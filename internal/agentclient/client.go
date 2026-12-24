@@ -21,6 +21,8 @@ type API interface {
 	Stop(ctx context.Context, id string) error    // 開始關機就回來，不等關完
 	Restart(ctx context.Context, id string) error // 同上
 	Delete(ctx context.Context, id string) error
+	Trash(ctx context.Context) (map[string]int64, error) // 刪掉還能還原的，各自留到什麼時候
+	Undelete(ctx context.Context, id, name string) error // 從垃圾桶拿回來，可以換名字；不會自己開機
 	List(ctx context.Context) (map[string]spec.Status, error)
 	Host(ctx context.Context) (spec.Host, error)
 	Logs(ctx context.Context, id string, tail int) (io.ReadCloser, error) // 會一直跟著新的輸出
@@ -128,6 +130,13 @@ func (c *Client) Restart(ctx context.Context, id string) error {
 }
 func (c *Client) Delete(ctx context.Context, id string) error {
 	return c.call(ctx, "DELETE", one(id, ""), nil, nil)
+}
+func (c *Client) Trash(ctx context.Context) (m map[string]int64, err error) {
+	err = c.call(ctx, "GET", "/trash", nil, &m)
+	return
+}
+func (c *Client) Undelete(ctx context.Context, id, name string) error {
+	return c.call(ctx, "POST", "/trash/"+url.PathEscape(id)+"/undelete", map[string]string{"name": name}, nil)
 }
 func (c *Client) List(ctx context.Context) (m map[string]spec.Status, err error) {
 	err = c.call(ctx, "GET", "/servers", nil, &m)

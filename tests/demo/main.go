@@ -40,12 +40,14 @@ type box struct {
 	since   time.Time // 備份或還原從什麼時候開始
 	was     string    // 還原前的狀態
 	release spec.Release
+	gone    time.Time // 什麼時候刪的
 }
 
 type fake struct {
-	db *store.Store
-	mu sync.Mutex
-	m  map[string]*box
+	db  *store.Store
+	mu  sync.Mutex
+	m   map[string]*box
+	bin map[string]*box // 刪掉的
 }
 
 const pool = 12288
@@ -137,7 +139,33 @@ func (f *fake) Restart(ctx context.Context, id string) error {
 	return f.Start(ctx, id)
 }
 func (f *fake) Delete(_ context.Context, id string) error {
-	return f.with(id, func(*box) error { delete(f.m, id); return nil })
+	return f.with(id, func(b *box) error {
+		delete(f.m, id)
+		b.state, b.slept, b.gone = "stopped", false, time.Now()
+		f.bin[id] = b
+		return nil
+	})
+}
+func (f *fake) Trash(context.Context) (map[string]int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]int64{}
+	for id, b := range f.bin {
+		out[id] = b.gone.Add(7 * 24 * time.Hour).Unix()
+	}
+	return out, nil
+}
+func (f *fake) Undelete(_ context.Context, id, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b := f.bin[id]
+	if b == nil {
+		return agentclient.ErrNotFound
+	}
+	delete(f.bin, id)
+	b.sv.Name = name
+	f.m[id] = b
+	return nil
 }
 
 func (f *fake) List(context.Context) (map[string]spec.Status, error) {
@@ -373,7 +401,7 @@ func main() {
 		addr = os.Args[1]
 	}
 	h := web.New(web.Config{Origin: "http://" + addr, Allow: []string{"127.0.0.1"},
-		Outbox: dir, Recheck: 2 * time.Second, Wait: 10 * time.Second}, db, &fake{db: db, m: map[string]*box{}}, cookie{})
+		Outbox: dir, Recheck: 2 * time.Second, Wait: 10 * time.Second}, db, &fake{db: db, m: map[string]*box{}, bin: map[string]*box{}}, cookie{})
 	go func() {
 		for ; ; time.Sleep(time.Second) {
 			h.Sample(context.Background(), time.Now())
