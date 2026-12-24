@@ -12,6 +12,11 @@ const PACKS = {
   'all-the-mods-10': { title: 'All the Mods 10 - ATM10', type: 'Modpacks', categories: ['Extra Large', 'Tech'], files: [{ id: 10433859, versions: ['1.21.1', 'NeoForge'] }] },
   rlcraft: { title: 'RLCraft', type: 'Modpacks', categories: [], files: [{ id: 4612979, versions: ['1.12.2'] }] },
 };
+// 每一版：編號、名字、遊戲版本、載入器、幾號發的。示範站裝的都是 BAPv0100，更新到 BAPv0999 會開不起來
+const RELEASES = {
+  'better-adventures-plus-plus': [['BAPv0200', '2.0.0', '1.21.1', 'neoforge', 20], ['BAPv0110', '1.1.0', '1.20.1', 'forge', 15], ['BAPv0100', '1.0.0', '1.20.1', 'forge', 10]],
+  'zombie-invade-100-days': [['BAPv0999', '4.2', '1.20.1', 'forge', 15], ['BAPv0100', '4.1', '1.20.1', 'forge', 10]],
+};
 const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if (!ok) failed++; };
 
 (async () => {
@@ -37,7 +42,9 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
       await c.route(/^https:\/\/api\.(modrinth|cfwidget)\.com\//, async r => { // 假裝是那兩個網站，內容照真的
         const at = new URL(r.request().url()), pack = at.pathname.split('/').find(x => PACKS[x]), d = PACKS[pack];
         await new Promise(f => setTimeout(f, 300));
-        await r.fulfill({ status: d ? 200 : 404, headers: { 'access-control-allow-origin': '*' }, json: !d ? {} : at.pathname.endsWith('/version')
+        await r.fulfill({ status: d ? 200 : 404, headers: { 'access-control-allow-origin': '*' }, json: !d ? {} : at.pathname.endsWith('/version') && !at.searchParams.has('game_versions')
+          ? (RELEASES[pack] || []).map(([id, version_number, g, l, day]) => ({ id, version_number, version_type: 'release', game_versions: [g], loaders: [l], date_published: `2026-06-${day}T00:00:00Z` }))
+          : at.pathname.endsWith('/version')
           ? [{ dependencies: Array(d.mods[JSON.parse(at.searchParams.get('game_versions'))[0]]).fill({ dependency_type: 'embedded' }) }] : d });
       });
       await p.goto(base + '/');
@@ -254,6 +261,39 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByRole('link', { name: /下載（1.24 GB）/ }).click({ timeout: 12000 });
     check(new RegExp(`^${name}-\\d{8}\\.zip$`).test((await got).suggestedFilename()), size + '｜下載到的檔名');
     await look(p, '19 可以下載');
+    // 模組包鎖在裝好的那一版，有新的自己按才換
+    const news = p.locator('.hero .found', { hasText: '模組包有新版 1.1.0' }), ver = p.locator('.access', { hasText: '模組包版本' });
+    await news.getByText('這台是 1.0.0').waitFor();
+    check(await news.getByRole('link', { name: '看改了什麼' }).getAttribute('href') === 'https://modrinth.com/modpack/better-adventures-plus-plus/version/BAPv0110', size + '｜只推同一個遊戲版本的新版');
+    await p.getByRole('tab', { name: '設定' }).click();
+    check(/鎖定在 1\.0\.0/.test(await ver.innerText()) && /給 Minecraft 1\.21\.1 的 2\.0\.0/.test(await ver.innerText()) && await ver.getByRole('button').count() === 0, size + '｜設定看得到鎖在哪一版');
+    await look(p, '33 有新版');
+    await news.getByRole('button', { name: '更新' }).click();
+    const sureUp = p.getByRole('dialog');
+    await sureUp.getByText('朋友的電腦也要換成 1.1.0').waitFor();
+    await look(p, '34 確認更新');
+    await sureUp.getByRole('button', { name: '更新' }).click();
+    await p.locator('.hero .state', { hasText: '換版本中' }).waitFor();
+    check(await p.getByRole('button', { name: '關機', exact: true }).count() === 0, size + '｜換版本時不能關機');
+    await look(p, '35 換版本中');
+    await p.locator('.hero .state', { hasText: '運作中' }).waitFor({ timeout: 20000 });
+    check(await news.count() === 0 && /鎖定在 1\.1\.0/.test(await ver.innerText()), size + '｜更新好就鎖在新的那一版');
+    await look(p, '36 更新好了');
+    const friend = await open();
+    await friend.goto(base + '/#/status/' + name);
+    await friend.getByRole('link', { name: 'better-adventures-plus-plus，1.1.0' }).waitFor();
+    check(await friend.getByText('你的電腦要裝同一版才進得去').isVisible(), size + '｜狀態頁告訴朋友要裝哪一版');
+    await look(friend, '37 朋友看的版本');
+    await friend.close();
+    await p.getByRole('tab', { name: '備份' }).click();
+    check(await p.getByText('更新前存的').count() === 1, size + '｜更新前有存一份世界');
+    await p.getByRole('tab', { name: '設定' }).click();
+    await ver.getByRole('button', { name: '換回 1.0.0' }).click();
+    await p.getByRole('dialog').getByText('那之後蓋的東西都會不見').waitFor();
+    await p.getByRole('dialog').getByRole('button', { name: '換回' }).click();
+    await p.locator('.hero .state', { hasText: '運作中' }).waitFor({ state: 'detached' });
+    await p.locator('.hero .state', { hasText: '運作中' }).waitFor({ timeout: 20000 });
+    check(/鎖定在 1\.0\.0/.test(await ver.innerText()) && await ver.getByRole('button').count() === 0, size + '｜換得回原本那一版');
     await p.getByRole('tab', { name: '設定' }).click();
     await p.getByLabel('知道網址的人').check();
     await p.getByLabel(/遊戲裡的管理者/).fill('');
@@ -384,6 +424,16 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await boss.waitForTimeout(6000);
     check(await boss.getByText('CIT Resewn').isVisible(), size + '｜打開後不會自己收起來');
     await look(boss, '30 自動處理');
+    // 新版開不起來：旁邊就有換回
+    await boss.locator('.hero .found', { hasText: '模組包有新版 4.2' }).getByRole('button', { name: '更新' }).click();
+    await boss.getByRole('dialog').getByRole('button', { name: '更新' }).click();
+    const broke = boss.locator('.hero .found', { hasText: '更新後開不起來' });
+    await broke.waitFor({ timeout: 20000 });
+    await look(boss, '38 更新後開不起來');
+    await broke.getByRole('button', { name: '換回 4.1' }).click();
+    await boss.getByRole('dialog').getByRole('button', { name: '換回' }).click();
+    await boss.locator('.hero .state', { hasText: '運作中' }).waitFor({ timeout: 20000 });
+    check(await broke.count() === 0, size + '｜開不起來時換回就好了');
 
     // 記憶體不夠：一鍵加大再開
     await p.goto(base + '/#/new');

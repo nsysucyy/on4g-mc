@@ -40,8 +40,9 @@ type Server struct {
 	Name    string            `json:"name"`
 	Owner   string            `json:"owner"`
 	Kind    Kind              `json:"kind"`
-	Version string            `json:"version"` // 遊戲版本，例 1.20.1
-	Pack    string            `json:"pack"`    // modrinth：代號或網址；curseforge：網址；其他留空
+	Version string            `json:"version"`        // 遊戲版本，例 1.20.1
+	Pack    string            `json:"pack"`           // modrinth：代號或網址；curseforge：網址；其他留空
+	File    string            `json:"file,omitempty"` // 模組包鎖定在哪一版（Modrinth 的版本 id、CurseForge 的檔案編號）；空的是還沒裝好過；只有 mcagent 在用
 	MemMB   int               `json:"mem_mb"`
 	DiskGB  int               `json:"disk_gb"`
 	CPU     float64           `json:"cpu"`
@@ -76,6 +77,7 @@ type Status struct {
 	ClockRuns  bool     `json:"clock_runs"`
 	Bundle     *Bundle  `json:"bundle"` // 打包下載；沒打包過是 null
 	Backups    Backups  `json:"backups"`
+	Release    Release  `json:"release"`
 	Dropped    []string `json:"dropped"` // 自動拿掉的模組，在伺服器上開不起來
 	Short      []string `json:"short"`   // 自動拿掉的模組，少了它需要的別的模組
 	Broken     []string `json:"broken"`  // 自動拿掉的模組，自己出錯
@@ -100,6 +102,14 @@ type Bundle struct {
 	Error   string `json:"error"`
 }
 
+// Release 是模組包裝的是哪一版。版本不會自己變，主人按了更新才換。
+type Release struct {
+	File  string `json:"file"`   // 空的是還不知道
+	Was   string `json:"was"`    // 上次更新前的那一版，還可以換回去；空的是沒有
+	WasAt int64  `json:"was_at"` // 更新前存的世界，是哪一份備份；0 是那時候還沒有世界
+	Error string `json:"error"`  // 上次更新或換回失敗的原因
+}
+
 // Backups 是世界的備份。
 type Backups struct {
 	Job     string   `json:"job"` // 正在做的：backup、restore；空的是沒有
@@ -110,7 +120,7 @@ type Backups struct {
 
 type Backup struct {
 	At   int64  `json:"at"`
-	Kind string `json:"kind"` // auto、manual、before（還原前自動存的）
+	Kind string `json:"kind"` // auto、manual、before（還原前自動存的）、update（更新模組包前自動存的）
 	Size int64  `json:"size"`
 }
 
@@ -140,6 +150,7 @@ var (
 	slugRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$`)
 	modrinthRe = regexp.MustCompile(`^/modpack/[A-Za-z0-9_-]{1,64}(/version/[A-Za-z0-9._+-]{1,64})?/?$`)
 	curseRe    = regexp.MustCompile(`^/minecraft/modpacks/[A-Za-z0-9_-]{1,100}(/files/[0-9]{1,10})?/?$`)
+	fileRe     = map[Kind]*regexp.Regexp{Modrinth: regexp.MustCompile(`^[A-Za-z0-9]{8}$`), CurseForge: regexp.MustCompile(`^[1-9][0-9]{0,9}$`)}
 	reserved   = strings.Fields("www mc api admin mail sso status test play root")
 )
 
@@ -188,6 +199,9 @@ func (s Server) Validate() error {
 	}
 	if err := s.validatePack(java); err != nil {
 		return err
+	}
+	if s.File != "" && (fileRe[s.Kind] == nil || !fileRe[s.Kind].MatchString(s.File)) {
+		return Say("模組包的版本不正確")
 	}
 	minMem := 2048
 	if s.Kind == Vanilla {
@@ -240,6 +254,23 @@ func packURL(raw, host string, path *regexp.Regexp) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && u.Host == host && u.User == nil &&
 		u.RawQuery == "" && u.Fragment == "" && path.MatchString(u.EscapedPath())
+}
+
+// Pinned 是指到鎖定那一版的網址。安裝程式以網址裡的版本為準，所以版本要寫進去，使用者貼的網址本來有寫也要換掉。
+func (s Server) Pinned() string {
+	if s.File == "" {
+		return s.Pack
+	}
+	p := s.Pack
+	if !strings.Contains(p, "/") {
+		p = "https://modrinth.com/modpack/" + p
+	}
+	part := "/version/"
+	if s.Kind == CurseForge {
+		part = "/files/"
+	}
+	p, _, _ = strings.Cut(p, part)
+	return strings.TrimSuffix(p, "/") + part + s.File
 }
 
 var word = regexp.MustCompile(`[a-z0-9]+`)
@@ -303,11 +334,11 @@ func (s Server) Env() []string {
 	switch s.Kind {
 	case Modrinth: // IGNORE_MISSING：不然刪掉的模組重開後又會被裝回來
 		// alpha+：有正式版就用正式版，作者只發測試版的也裝得起來
-		return append(env, "TYPE=MODRINTH", "MODRINTH_MODPACK="+s.Pack, "MODRINTH_MODPACK_VERSION_TYPE=alpha+",
+		return append(env, "TYPE=MODRINTH", "MODRINTH_MODPACK="+s.Pinned(), "MODRINTH_MODPACK_VERSION_TYPE=alpha+",
 			"MODRINTH_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"), "MODRINTH_EXCLUDE_FILES="+strings.Join(each(s.Removed, exactly), "\n"), "MODRINTH_OVERRIDES_EXCLUSIONS="+strings.Join(each(s.Removed, glob), "\n"),
 			"MODRINTH_FORCE_INCLUDE_FILES="+strings.Join(s.needFiles(), "\n"))
 	case CurseForge:
-		return append(env, "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL="+s.Pack, "CF_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"),
+		return append(env, "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL="+s.Pinned(), "CF_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"),
 			"CF_EXCLUDE_MODS="+strings.Join(slices.Sorted(maps.Values(s.Skip)), "\n"), "CF_OVERRIDES_EXCLUSIONS="+strings.Join(each(s.Removed, glob), "\n"),
 			"CF_FORCE_INCLUDE_MODS="+strings.Join(s.needSlugs(), "\n"))
 	}

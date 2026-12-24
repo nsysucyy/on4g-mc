@@ -39,6 +39,7 @@ type box struct {
 	backups spec.Backups
 	since   time.Time // 備份或還原從什麼時候開始
 	was     string    // 還原前的狀態
+	release spec.Release
 }
 
 type fake struct {
@@ -65,6 +66,12 @@ func (f *fake) Create(_ context.Context, sv spec.Server) error {
 	b := &box{sv: sv, state: "stopped"}
 	b.backups.List = []spec.Backup{}
 	f.m[sv.ID] = b
+	switch sv.Kind { // 裝好的是舊的那一版
+	case spec.Modrinth:
+		b.release.File = "BAPv0100"
+	case spec.CurseForge:
+		b.release.File = "10433859"
+	}
 	if strings.HasPrefix(sv.Name, "create") {
 		n := time.Now()
 		for i := range 4 {
@@ -141,7 +148,7 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 		if b.state == "installing" && time.Since(b.started) > 3*time.Second || b.state == "starting" && time.Since(b.started) > 8*time.Second {
 			b.state = "running"
 			b.lines = append(b.lines, `[19:52:31] [Server thread/INFO]: Done (24.117s)! For help, type "help"`)
-			if strings.HasPrefix(b.sv.Name, "bad") || strings.HasPrefix(b.sv.Name, "oom") && b.sv.MemMB < 4096 {
+			if strings.HasPrefix(b.sv.Name, "bad") || b.release.File == "BAPv0999" || strings.HasPrefix(b.sv.Name, "oom") && b.sv.MemMB < 4096 {
 				b.state = "error"
 			}
 		}
@@ -157,7 +164,12 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 				b.state, b.backups.Job, b.backups.Percent = b.was, "", 0
 			}
 		}
-		st := spec.Status{ID: id, State: b.state, Backups: b.backups, Asleep: b.slept && b.state == "stopped", LastLines: []string{}}
+		if b.state == "updating" && time.Since(b.since) > 3*time.Second {
+			if b.state = b.was; b.was != "stopped" {
+				b.state, b.started = "starting", time.Now()
+			}
+		}
+		st := spec.Status{ID: id, State: b.state, Backups: b.backups, Release: b.release, Asleep: b.slept && b.state == "stopped", LastLines: []string{}}
 		switch b.state {
 		case "running":
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = b.sv.MemMB*68/100, 38+float64(time.Now().Unix()%7), b.started.Unix()
@@ -292,6 +304,22 @@ func (f *fake) job(id, name string) error {
 func (f *fake) Backup(_ context.Context, id string) error { return f.job(id, "backup") }
 func (f *fake) Restore(_ context.Context, id string, _ int64) error {
 	return f.job(id, "restore")
+}
+
+func (f *fake) Update(_ context.Context, id, file string) error {
+	return f.with(id, func(b *box) error {
+		b.backups.List = append([]spec.Backup{{At: time.Now().Unix(), Kind: "update", Size: 84_000_000}}, b.backups.List...)
+		b.release = spec.Release{File: file, Was: b.release.File, WasAt: time.Now().Unix()}
+		b.was, b.state, b.since = b.state, "updating", time.Now()
+		return nil
+	})
+}
+func (f *fake) Rollback(_ context.Context, id string) error {
+	return f.with(id, func(b *box) error {
+		b.release = spec.Release{File: b.release.Was}
+		b.was, b.state, b.since = b.state, "updating", time.Now()
+		return nil
+	})
 }
 
 func (f *fake) Download(_ context.Context, id string, _ int64, method string, h http.Header) (*http.Response, error) {

@@ -124,6 +124,11 @@ func (f *fakeAPI) SetAccess(ctx context.Context, id string, _ spec.Access) (bool
 	return true, f.do(ctx, "access", id)
 }
 
+func (f *fakeAPI) Update(ctx context.Context, id, file string) error {
+	return f.do(ctx, "update "+file, id)
+}
+func (f *fakeAPI) Rollback(ctx context.Context, id string) error { return f.do(ctx, "rollback", id) }
+
 func (f *fakeAPI) Resize(ctx context.Context, id string, to spec.Size) (bool, error) {
 	return f.st[id].State == "running", f.do(ctx, fmt.Sprintf("resize %d %g", to.MemMB, to.CPU), id)
 }
@@ -855,6 +860,48 @@ func TestAccess(t *testing.T) {
 	}
 	if m := s.ok("amy", "GET", "/api/servers/"+id, ""); m["open"] != false {
 		t.Error("主機沒改成，名單也不能改")
+	}
+}
+
+// 模組包的版本：看得到裝的是哪一版，主人可以更新和換回；別人不行。
+func TestRelease(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.approve("bob")
+	id := s.create("amy", "one")
+	path := "/api/servers/" + id
+	s.api.mu.Lock()
+	x := s.api.st[id]
+	x.State, x.Release = "running", spec.Release{File: "version2", Was: "version1", WasAt: 5, Error: "更新失敗"}
+	s.api.st[id] = x
+	s.api.mu.Unlock()
+	r, _ := s.ok("amy", "GET", path, "")["release"].(map[string]any)
+	if r["file"] != "version2" || r["was"] != "version1" || r["was_at"] != 5.0 || r["error"] != "更新失敗" {
+		t.Error(r)
+	}
+	s.ok("amy", "POST", path+"/update", `{"file":"version3"}`)
+	s.ok("amy", "POST", path+"/rollback", "")
+	for _, act := range []string{"/update", "/rollback"} {
+		if c, _ := s.call("bob", "POST", path+act, `{"file":"version3"}`); c != 404 {
+			t.Error("別人不能動：", act, c)
+		}
+	}
+	s.api.fail["update version4"] = spec.Say("模組包的版本不正確")
+	if c, m := s.call("amy", "POST", path+"/update", `{"file":"version4"}`); c != 400 || !strings.Contains(fmt.Sprint(m), "不正確") {
+		t.Error(c, m)
+	}
+	if c, _ := s.call("amy", "POST", path+"/update", `x`); c != 400 {
+		t.Error(c)
+	}
+	log := fmt.Sprint(s.ok("boss", "GET", "/api/admin/overview", "")["audit"])
+	if !strings.Contains(log, "update") || !strings.Contains(log, "version3") || !strings.Contains(log, "rollback") || strings.Contains(log, "version4") {
+		t.Error("成功的要留紀錄：", log)
+	}
+	// 公開的狀態頁：朋友要知道裝哪一版，但是不能有錯誤原因
+	s.ok("amy", "POST", path+"/public", `{"public":true}`)
+	pub := s.ok("", "GET", "/api/status/one", "")
+	if pub["file"] != "version2" || strings.Contains(fmt.Sprint(pub), "失敗") || strings.Contains(fmt.Sprint(pub), "version1") {
+		t.Error(pub)
 	}
 }
 

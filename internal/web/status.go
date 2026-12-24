@@ -57,7 +57,7 @@ func (s *Web) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := s.current(r.Context(), sv)
-	s.json(w, 200, map[string]any{"name": sv.Name, "address": sv.Name + routes.Domain, "kind": sv.Kind, "pack": sv.Pack,
+	s.json(w, 200, map[string]any{"name": sv.Name, "address": sv.Name + routes.Domain, "kind": sv.Kind, "pack": sv.Pack, "file": v.Release.File,
 		"version": sv.Version, "open": sv.Open, "state": v.State, "started_at": v.StartedAt, "sleep_at": v.SleepAt, "ready_at": v.ReadyAt,
 		"clock": v.Clock, "clock_at": v.ClockAt, "clock_runs": v.ClockRuns,
 		"online": v.Online, "max": v.MaxPlayers, "check": v.Check, "check_ms": v.CheckMS, "checked_at": v.CheckedAt, "avg_ms": h.AvgMS, "hours": h.Hours, "days": h.Days})

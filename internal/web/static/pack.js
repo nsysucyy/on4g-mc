@@ -58,3 +58,29 @@ export async function weigh(p, info, version, get) {
   }
   return { mods, mem: !mods || mods > 80 && mods <= 250 ? 6144 : mods <= 80 ? 4096 : 8192 };
 }
+
+// mine 是一台伺服器裝的模組包；很早以前可以只填代號
+export const mine = v => parse(v.pack) || { kind: 'modrinth', slug: v.pack, file: '', url: 'https://modrinth.com/modpack/' + v.pack };
+// link 是某一版的下載頁，朋友照著裝才會一樣
+export const link = (p, file) => file ? `https://${p.kind === 'modrinth' ? `modrinth.com/modpack/${p.slug}/version/` : `www.curseforge.com/minecraft/modpacks/${p.slug}/files/`}${file}` : p.url;
+
+const LOADERS = ['forge', 'neoforge', 'fabric', 'quilt'];
+
+// releases 列出作者發過的每一版，新的在前面
+export async function releases(p, get) {
+  const l = p.kind === 'modrinth'
+    ? (await get(`${MODRINTH}${p.slug}/version?include_changelog=false`)).map(v => ({ id: v.id, name: v.version_number, type: v.version_type, tags: [...v.game_versions, ...v.loaders], at: v.date_published }))
+    : ((await get(CURSE + p.slug)).files || []).map(f => ({ id: String(f.id), name: (f.display || f.name || '').replace(/\.zip$/i, ''), type: f.type, tags: f.versions || [], at: f.uploaded_at }));
+  return l.map(({ tags, at, ...v }) => ({ ...v, at: Date.parse(at) || 0, games: games(tags), loaders: tags.map(t => t.toLowerCase()).filter(t => LOADERS.includes(t)) })).sort((a, b) => b.at - a.at);
+}
+
+// newer 看有沒有比現在新的。now 是現在這一版（下架了就沒有），next 是可以直接更新的，other 是給更新的遊戲版本的。
+// 換載入器或遊戲版本，舊的世界通常開不起來，所以只推一樣的。
+export function newer(all, file, version) {
+  const now = all.find(v => v.id === file), fits = all.filter(v => v.games.includes(version));
+  const kin = v => !v.loaders.length || (now ? !now.loaders.length || v.loaders.some(l => now.loaders.includes(l))
+    : fits.every(x => String(x.loaders) === String(v.loaders))); // 不知道現在用哪一種，就要只有一種才敢推
+  const fresh = all.filter(v => v.id !== file && v.at > (now?.at ?? 0) && (v.type === 'release' || now && now.type !== 'release'));
+  const later = v => v.games.length > 0 && !v.games.includes(version) && games([v.games[0], version])[0] !== version;
+  return { now, next: fresh.find(v => fits.includes(v) && kin(v)), other: fresh.find(later) };
+}

@@ -1,7 +1,7 @@
 // 貼網址帶出版本：node --test tests/pack.test.mjs。加 LIVE=1 會真的去問 Modrinth 和 CurseForge。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parse, look, weigh } from '../internal/web/static/pack.js';
+import { parse, look, weigh, mine, link, releases, newer } from '../internal/web/static/pack.js';
 
 const MR = 'https://modrinth.com/modpack/', CF = 'https://www.curseforge.com/minecraft/modpacks/';
 
@@ -82,6 +82,55 @@ test('沒有這個模組包、不是模組包、網站沒回應，說法不一�
   await assert.rejects(look(parse(MR + 'sodium'), site({ '/project/sodium': { title: 'Sodium', project_type: 'mod' } })), /不是模組包/);
   await assert.rejects(look(parse(MR + 'fom'), async () => { throw new TypeError('Failed to fetch'); }), /自己填/);
   await assert.rejects(look(parse(CF + 'x'), async () => ({ error: 'in_queue' })), /自己填/);
+});
+
+// 一版：編號、名字、遊戲版本、載入器、幾號發的
+const mr = (id, day, games = ['1.21.1'], loaders = ['neoforge'], type = 'release') => ({ id, version_number: 'v' + day, version_type: type, game_versions: games, loaders, date_published: `2026-06-${day}T00:00:00Z` });
+const after = async (list, file, version = '1.21.1', kind = MR) => {
+  const all = await releases(parse(kind + 'x'), async () => kind === MR ? list : { title: 'X', files: list });
+  const { now, next, other } = newer(all, file, version);
+  return [now?.name, next?.id, other?.name];
+};
+
+test('有新版：只找同一個遊戲版本、同一種載入器、比現在新的', async () => {
+  const list = [mr('new', '20'), mr('mid', '15'), mr('cur', '10'), mr('old', '01')];
+  assert.deepEqual(await after(list, 'cur'), ['v10', 'new', undefined]);
+  assert.deepEqual(await after(list.toReversed(), 'cur'), ['v10', 'new', undefined], '不靠網站排的順序');
+  assert.deepEqual(await after(list, 'new'), ['v20', undefined, undefined]);
+  assert.deepEqual(await after([mr('fab', '25', ['1.21.1'], ['fabric']), ...list], 'mid'), ['v15', 'new', undefined], 'Fabric 版不能裝到 NeoForge 的世界');
+  assert.deepEqual(await after([mr('next', '25', ['1.21.8']), ...list], 'new'), ['v20', undefined, 'v25'], '別的遊戲版本只告知');
+  assert.deepEqual(await after([mr('back', '25', ['1.20.1']), ...list], 'new'), ['v20', undefined, undefined], '舊遊戲版本的補丁不用講');
+  assert.deepEqual(await after([mr('b', '25', ['1.21.1'], ['neoforge'], 'beta'), ...list], 'new'), ['v20', undefined, undefined], '用正式版的不推測試版');
+  assert.deepEqual(await after([mr('b', '25', ['1.21.1'], ['neoforge'], 'beta'), mr('a', '24', ['1.21.1'], ['neoforge'], 'alpha')], 'a'), ['v24', 'b', undefined], '本來就用測試版的可以');
+  assert.deepEqual(await after([], 'cur'), [undefined, undefined, undefined]);
+});
+
+test('現在這一版被作者下架了，還是找得到新版；分不出載入器就不要亂推', async () => {
+  assert.deepEqual(await after([mr('new', '20'), mr('old', '01')], 'gone'), [undefined, 'new', undefined]);
+  assert.deepEqual(await after([mr('new', '20'), mr('fab', '01', ['1.21.1'], ['fabric'])], 'gone'), [undefined, undefined, undefined]);
+});
+
+test('CurseForge 的新版也找得到', async () => {
+  const f = (id, day, versions, type = 'release') => ({ id, display: `X - ${id}.zip`, type, versions, uploaded_at: `2026-06-${day}T00:00:00Z` });
+  const list = [f(9, '25', ['1.21.1', 'NeoForge']), f(8, '20', ['1.18.1', '1.18', 'Forge', '1.18.2', '1.18-Snapshot']), f(7, '10', ['1.18.2'])];
+  assert.deepEqual(await after(list, '7', '1.18.2', CF), ['X - 7', '8', 'X - 9'], '沒寫載入器的當作一樣');
+  assert.deepEqual(await after([f(8, '20', ['1.18.2', 'Fabric']), f(7, '10', ['1.18.2', 'Forge'])], '7', '1.18.2', CF), ['X - 7', undefined, undefined]);
+});
+
+test('給朋友的下載頁指到同一版', () => {
+  assert.equal(link(mine({ kind: 'modrinth', pack: MR + 'fom/version/2.0' }), 'HBewlUZs'), MR + 'fom/version/HBewlUZs');
+  assert.equal(link(mine({ kind: 'modrinth', pack: 'fom' }), 'HBewlUZs'), MR + 'fom/version/HBewlUZs');
+  assert.equal(link(mine({ kind: 'modrinth', pack: MR + 'fom/version/2.0' }), ''), MR + 'fom/version/2.0');
+  assert.equal(link(mine({ kind: 'curseforge', pack: CF + 'dawn-craft' }), '7243862'), CF + 'dawn-craft/files/7243862');
+});
+
+test('真的去問有沒有新版', { skip: !process.env.LIVE }, async () => {
+  const get = async u => { const r = await fetch(u); if (!r.ok) throw Object.assign(new Error(u), { status: r.status }); return r.json(); };
+  for (const [t, file, v] of [[MR + 'create-modern', 'oRzfZhN5', '1.21.1'], [CF + 'dawn-craft', '5796417', '1.18.2'], [MR + 'dwellers-modpack', 'xxxxxxxx', '1.20.1']]) {
+    const all = await releases(parse(t), get), r = newer(all, file, v);
+    console.log(t.split('/').pop(), all.length, r.now?.name, '→', r.next?.name, r.next?.id, '別的遊戲版本：', r.other?.name, r.other?.games);
+    assert.ok(all.length && (r.now || file === 'xxxxxxxx'));
+  }
 });
 
 test('真的去問', { skip: !process.env.LIVE }, async () => {

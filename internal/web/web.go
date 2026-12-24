@@ -104,6 +104,8 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 	s.mux.HandleFunc("POST /api/servers/{id}/backup", s.server(true, s.backup))
 	s.mux.HandleFunc("GET /api/servers/{id}/backup/{at}", s.server(false, s.download))
 	s.mux.HandleFunc("POST /api/servers/{id}/restore", s.server(true, s.restore))
+	s.mux.HandleFunc("POST /api/servers/{id}/update", s.server(true, s.update))
+	s.mux.HandleFunc("POST /api/servers/{id}/rollback", s.server(true, s.rollback))
 	s.mux.HandleFunc("GET /api/servers/{id}/console", s.server(true, s.console))
 	// 資料夾只有管理員能動，伺服器主人自己也不行
 	s.mux.HandleFunc("GET /api/admin/files/{id}", s.admin(s.files))

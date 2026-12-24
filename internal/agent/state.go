@@ -19,6 +19,8 @@ const (
 	unknown  = "啟動失敗，看下面最後幾行"
 )
 
+const withdrawn = "作者把這個模組包的這一版下架了，重開時裝不起來。有新版的話按更新就能開，沒有的話請通知管理員"
+
 var hints = []struct{ find, reason string }{
 	{"UnsupportedClassVersionError", "Java 版本不合，檢查遊戲版本有沒有選對"},
 	{"OutOfMemoryError", doctor.Memory},
@@ -27,6 +29,8 @@ var hints = []struct{ find, reason string }{
 	{"not available from ", "沒有這個遊戲版本可以裝，換一個版本試試"},
 	{"'install-fabric-loader' command failed", "沒有這個遊戲版本可以裝，換一個版本試試"},
 	{"Could not resolve user from Playerdb", "找不到 Minecraft ID，檢查白名單有沒有打錯"},
+	{"does not exist, requested for project", withdrawn},
+	{"Requested file ID ", withdrawn},
 	{"Unknown mod '", "找不到這個模組包，檢查網址有沒有貼對"},
 	{"No matching files found for mod", "這個模組包沒有這個遊戲版本，到模組包頁面看它支援哪些版本"},
 	{"not allowed for project distribution", "這個模組包的作者不開放自動下載，伺服器裝不了。看看 Modrinth 上有沒有同一個包，或換一個"},

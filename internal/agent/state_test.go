@@ -71,9 +71,11 @@ func TestCurseForgeReasons(t *testing.T) {
 		t.Errorf("只留最後一次、不留程式位置：\n%s", strings.Join(last, "\n"))
 	}
 	for line, want := range map[string]string{
-		"No matching files found for mod 'x' (5) using fileMatcher 'null': []":                                                 "沒有這個遊戲版本",
-		"The modpack authors have indicated this file is not allowed for project distribution. Please download the client zip": "這個模組包的作者不開放",
-		"The authors of the mod 'Cool' have disallowed project distribution. Manually download the file 'cool.jar' from":       "有模組的作者不開放",
+		"No matching files found for mod 'x' (5) using fileMatcher 'null': []":                                                                "沒有這個遊戲版本",
+		"The modpack authors have indicated this file is not allowed for project distribution. Please download the client zip":                "這個模組包的作者不開放",
+		"The authors of the mod 'Cool' have disallowed project distribution. Manually download the file 'cool.jar' from":                      "有模組的作者不開放",
+		"ERROR : Invalid parameter provided for 'install-modrinth-modpack' command: Version AAAAAAAA does not exist, requested for project x": "下架",
+		"Requested file ID 7243862 for project 829758 not found":                                                                              "下架",
 	} {
 		if _, why := Classify(failed, false, []string{line, "[init] [ERROR] Failed to auto-install CurseForge modpack"}, time.Now()); !strings.Contains(why, want) {
 			t.Errorf("%s → %s", line, why)

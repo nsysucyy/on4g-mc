@@ -81,6 +81,7 @@ type view struct {
 	ClockRuns  bool         `json:"clock_runs"`
 	Bundle     *spec.Bundle `json:"bundle"`
 	Backups    spec.Backups `json:"backups"`
+	Release    spec.Release `json:"release"`
 	Dropped    []string     `json:"dropped"`
 	Short      []string     `json:"short"`
 	Broken     []string     `json:"broken"`
@@ -107,6 +108,7 @@ func (s *Web) views(ctx context.Context, list []spec.Server) (out []view, notice
 			v.State, v.Reason, v.LastLines = shown(x), x.Reason, x.LastLines
 			v.MemUsedMB, v.CPUPercent, v.StartedAt, v.Bundle, v.Backups = x.MemUsedMB, x.CPUPercent, x.StartedAt, x.Bundle, x.Backups
 			v.Dropped, v.Short, v.Broken, v.Added = x.Dropped, x.Short, x.Broken, x.Added
+			v.Release = x.Release
 			v.SleepAt, v.ReadyAt, v.Clock, v.ClockAt, v.ClockRuns = x.SleepAt, x.ReadyAt, x.Clock, x.ClockAt, x.ClockRuns
 		} else if err == nil {
 			v.State, v.Reason = "error", "主機上找不到這台，請通知管理員"

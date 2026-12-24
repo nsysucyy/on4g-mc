@@ -108,10 +108,14 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 	if r2, err := a.usable(id); err != nil || r2 != r || r.rev != rev {
 		return false // 剛好有人按了關機或重開
 	}
-	if i := slices.IndexFunc(f.Drop, func(m doctor.Mod) bool { return m.Short }); i >= 0 && r.Installed {
+	// 以前就拿掉過的（新版模組包換了檔名又裝回來），世界裡沒有它的東西，可以再拿
+	fresh := func(m doctor.Mod) bool {
+		return r.Installed && !slices.ContainsFunc(r.Dropped, func(x doctor.Mod) bool { return len(x.IDs) > 0 && len(m.IDs) > 0 && x.IDs[0] == m.IDs[0] })
+	}
+	if i := slices.IndexFunc(f.Drop, func(m doctor.Mod) bool { return m.Short && fresh(m) }); i >= 0 {
 		// 開好過的世界可能已經有它的東西，拿掉會不見；讓人決定
 		f.Why = "「" + f.Drop[i].Name + "」少了它需要的模組。拿掉它，世界裡屬於它的東西會消失，所以沒有自動處理"
-		f.Drop = slices.DeleteFunc(f.Drop, func(m doctor.Mod) bool { return m.Short })
+		f.Drop = slices.DeleteFunc(f.Drop, func(m doctor.Mod) bool { return m.Short && fresh(m) })
 	}
 	gone := slices.Clone(r.Gone)
 	for _, x := range f.Gone {
@@ -140,7 +144,7 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 		}
 		f.Why, f.Drop = fmt.Sprintf("這個模組包少了重要的模組%s，靠它的 %d 個模組都開不起來", names, short), nil
 	}
-	if len(f.Broken) > 0 && !r.Installed { // 最後一招：世界還沒玩過，少一個總比整台開不起來好
+	if len(f.Broken) > 0 && !fresh(f.Broken[0]) { // 最後一招：世界還沒玩過，少一個總比整台開不起來好
 		if len(bad) < maxBroken {
 			f.Drop = append(f.Drop, f.Broken...)
 		} else {
@@ -165,6 +169,7 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 			}
 		}
 		if len(f.Need) > 0 {
+			r.pin(root) // 紀錄刪掉以後就不知道是哪一版了
 			r.Server.Need = append(r.Server.Need, f.Need...)
 			for _, m := range manifests {
 				root.Remove(m)

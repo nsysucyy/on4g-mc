@@ -79,6 +79,9 @@ type record struct {
 	BackupError string `json:"backup_error"` // 上次備份或還原失敗的原因
 	Restoring   int64  `json:"restoring"`    // 正在換成這個時間的備份；世界只有一半，不能開
 
+	Was       *before `json:"was,omitempty"`        // 上次更新模組包之前的樣子
+	PackError string  `json:"pack_error,omitempty"` // 上次更新或換回失敗的原因
+
 	Dropped []doctor.Mod `json:"dropped,omitempty"` // 自動拿掉的模組
 	Gone    []string     `json:"gone,omitempty"`    // 試著補裝過，模組包裡根本沒有的
 	Heals   int          `json:"heals"`             // 這次自動處理了幾輪
@@ -395,6 +398,12 @@ func (a *Agent) start(ctx context.Context, r *record) error {
 	if err != nil {
 		return err
 	}
+	if r.Server.File == "" { // 這個功能上線前就裝好的，也從這次開始鎖住
+		if root, err := os.OpenRoot(dir); err == nil {
+			r.pin(root)
+			root.Close()
+		}
+	}
 	if i.Exists && r.Stale { // 設定寫在容器裡，只能重建；世界在硬碟上，不受影響
 		if err := a.d.Remove(ctx, id); err != nil {
 			return err
@@ -597,7 +606,7 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		if err != nil {
 			return st, false, false, err
 		}
-		st = spec.Status{ID: id, Bundle: b, Backups: bs, Dropped: []string{}, Short: []string{}, Broken: []string{}, Added: []string{}, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
+		st = spec.Status{ID: id, Bundle: b, Backups: bs, Release: r.release(), Dropped: []string{}, Short: []string{}, Broken: []string{}, Added: []string{}, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
 		for _, x := range r.Server.Need {
 			if !slices.Contains(r.Gone, x) {
 				st.Added = append(st.Added, x)
@@ -606,12 +615,11 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		for _, m := range r.Dropped {
 			switch {
 			case m.Short:
-				st.Short = append(st.Short, m.Name)
-			case m.Broken && !slices.Contains(st.Broken, m.Name):
-				st.Broken = append(st.Broken, m.Name)
+				st.Short = also(st.Short, m.Name)
 			case m.Broken:
+				st.Broken = also(st.Broken, m.Name)
 			default:
-				st.Dropped = append(st.Dropped, m.Name)
+				st.Dropped = also(st.Dropped, m.Name)
 			}
 		}
 		if i.Running {
@@ -654,16 +662,27 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		if u := a.use[id]; same && st.State == "running" && u.up != st.StartedAt {
 			u.up = st.StartedAt
 			a.use[id] = u
+			if p.Server.File == "" && a.pinned(id, p) { // 裝好了，從現在起就是這一版
+				st.Release = p.release()
+				err = a.save()
+			}
 		}
 		if same && st.State == "running" && !p.Installed {
 			p.Installed = true
-			err = a.save()
+			err = errors.Join(err, a.save())
 		}
 		a.mu.Unlock()
 		if same {
 			return st, retry, true, err
 		}
 	}
+}
+
+func also(l []string, x string) []string {
+	if slices.Contains(l, x) {
+		return l
+	}
+	return append(l, x)
 }
 
 // bootTime 估計開機要幾秒：上次量到的，沒量過就抓個大概。

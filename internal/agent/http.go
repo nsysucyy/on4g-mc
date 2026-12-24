@@ -138,6 +138,17 @@ func Handler(a *Agent) http.Handler {
 		}
 		reply(w, map[string]bool{"restarted": restarted}, err)
 	})
+	each("POST /v1/servers/{id}/update", func(w http.ResponseWriter, r *http.Request, id string) {
+		var in struct{ File string }
+		err := decode(r, &in)
+		if err == nil {
+			err = a.Update(r.Context(), id, in.File)
+		}
+		reply(w, ok, err)
+	})
+	each("POST /v1/servers/{id}/rollback", func(w http.ResponseWriter, r *http.Request, id string) {
+		reply(w, ok, a.Rollback(r.Context(), id))
+	})
 	each("POST /v1/servers/{id}/bundle", func(w http.ResponseWriter, r *http.Request, id string) {
 		reply(w, ok, a.Bundle(r.Context(), id))
 	})

@@ -84,6 +84,8 @@ func wait(v spec.Status, ok bool, then string) string {
 		return "快好了，等一下" + then
 	case "restoring":
 		return "正在還原世界，幾分鐘後" + then
+	case "updating":
+		return "正在換模組包的版本，問主人要裝哪一版，幾分鐘後" + then
 	case "stopping":
 		return "正在關機，等一下" + then
 	case "stopped":

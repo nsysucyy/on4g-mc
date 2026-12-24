@@ -159,3 +159,51 @@ func TestEnv(t *testing.T) {
 	s.Removed = []string{"mods/[x]a,b#c*+1.jar"} // 檔名裡的符號不能變成分隔或萬用字元
 	has(s.Env(), `MODRINTH_EXCLUDE_FILES=/(^|\/)mods/\[x\]a.b.c\*\+1\.jar$/`, "MODRINTH_OVERRIDES_EXCLUSIONS=mods/[x]a?b?c?+1.jar")
 }
+
+// 鎖定版本：安裝程式只看網址裡的那一個，所以版本要換進網址；使用者貼的網址本來就有寫也一樣。
+func TestPinned(t *testing.T) {
+	const mr, cf = "https://modrinth.com/modpack/fom", "https://www.curseforge.com/minecraft/modpacks/dawn-craft"
+	for _, x := range []struct {
+		kind             Kind
+		pack, file, want string
+	}{
+		{Modrinth, mr, "", mr},
+		{Modrinth, mr, "HBewlUZs", mr + "/version/HBewlUZs"},
+		{Modrinth, mr + "/", "HBewlUZs", mr + "/version/HBewlUZs"},
+		{Modrinth, mr + "/version/2.57", "HBewlUZs", mr + "/version/HBewlUZs"},
+		{Modrinth, mr + "/version/2.57", "", mr + "/version/2.57"},
+		{Modrinth, "fom", "HBewlUZs", mr + "/version/HBewlUZs"},
+		{Modrinth, "fom", "", "fom"},
+		{CurseForge, cf, "", cf},
+		{CurseForge, cf, "7243862", cf + "/files/7243862"},
+		{CurseForge, cf + "/files/12", "7243862", cf + "/files/7243862"},
+		{Vanilla, "", "", ""},
+	} {
+		s := good()
+		s.Kind, s.Pack, s.File, s.Version = x.kind, x.pack, x.file, "1.20.1"
+		if err := s.Validate(); err != nil {
+			t.Errorf("%+v：%v", x, err)
+		}
+		if got := s.Pinned(); got != x.want {
+			t.Errorf("%+v 變成 %s", x, got)
+		}
+		env := strings.Join(s.Env(), "\n") + "\n"
+		if x.pack != "" && !strings.Contains(env, "MODRINTH_MODPACK="+x.want+"\n") && !strings.Contains(env, "CF_PAGE_URL="+x.want+"\n") {
+			t.Errorf("%+v 沒交給安裝程式", x)
+		}
+	}
+	for _, x := range []struct {
+		kind Kind
+		pack string
+		file string
+	}{
+		{Modrinth, mr, "7243862"}, {Modrinth, mr, "HBewlUZs\n"}, {Modrinth, mr, "../../ab"}, {Modrinth, mr, "2.57"},
+		{CurseForge, cf, "HBewlUZs"}, {CurseForge, cf, "0"}, {CurseForge, cf, "12345678901"}, {Vanilla, "", "HBewlUZs"},
+	} {
+		s := good()
+		s.Kind, s.Pack, s.File = x.kind, x.pack, x.file
+		if s.Validate() == nil {
+			t.Errorf("%+v 不該過", x)
+		}
+	}
+}

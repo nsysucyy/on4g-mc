@@ -31,6 +31,8 @@ type API interface {
 	Bundle(ctx context.Context, id string) error // 開始打包就回來，進度看 Status.Bundle
 	Backup(ctx context.Context, id string) error // 備份世界；同上，進度看 Status.Backups
 	Restore(ctx context.Context, id string, at int64) error
+	Update(ctx context.Context, id, file string) error // 模組包換成這一版；換之前會先存一份世界
+	Rollback(ctx context.Context, id string) error     // 換回更新前的那一版和那時候的世界
 	// Download 拿打包好的檔案，at 有給的話是那個時間的世界備份。h 是要一起帶過去的標頭（Range 等）。用完要關 Body。
 	Download(ctx context.Context, id string, at int64, method string, h http.Header) (*http.Response, error)
 	SetAccess(ctx context.Context, id string, ac spec.Access) (live bool, err error) // live：已經生效，不用重開
@@ -157,6 +159,14 @@ func (c *Client) Resize(ctx context.Context, id string, to spec.Size) (bool, err
 	var out struct{ Restarted bool }
 	err := c.call(ctx, "POST", one(id, "/size"), to, &out)
 	return out.Restarted, err
+}
+
+func (c *Client) Update(ctx context.Context, id, file string) error {
+	return c.call(ctx, "POST", one(id, "/update"), map[string]string{"file": file}, nil)
+}
+
+func (c *Client) Rollback(ctx context.Context, id string) error {
+	return c.call(ctx, "POST", one(id, "/rollback"), nil, nil)
 }
 
 func (c *Client) Bundle(ctx context.Context, id string) error {

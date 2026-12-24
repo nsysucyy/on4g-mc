@@ -46,6 +46,30 @@ func (s *Web) restore(w http.ResponseWriter, r *http.Request, m me, sv spec.Serv
 	s.json(w, 200, map[string]bool{"ok": true})
 }
 
+// update 把模組包換成主人選的那一版。有沒有新版是瀏覽器去問的，主機不連那些網站。
+func (s *Web) update(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
+	var in struct{ File string }
+	err := decode(w, r, &in)
+	if err == nil {
+		err = s.api.Update(r.Context(), sv.ID, in.File)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.audit(m.Username, "update", sv.Name, "換成 "+in.File)
+	s.json(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Web) rollback(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
+	if err := s.api.Rollback(r.Context(), sv.ID); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.audit(m.Username, "rollback", sv.Name, "")
+	s.json(w, 200, map[string]bool{"ok": true})
+}
+
 func backupName(at int64) string {
 	return time.Unix(at, 0).In(store.Taipei).Format("1/2 15:04 的備份")
 }

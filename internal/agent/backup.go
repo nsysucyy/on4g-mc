@@ -18,7 +18,7 @@ import (
 )
 
 // 每種備份留最近幾份。
-var backupKeep = map[string]int{"auto": 7, "manual": 3, "before": 2}
+var backupKeep = map[string]int{"auto": 7, "manual": 3, "before": 2, "update": 1}
 
 const autoFree = 40 // 自動備份要留給主機的空間（GB），比手動的多，才不會半夜自己把硬碟塞滿
 
@@ -70,7 +70,7 @@ func (a *Agent) findBackup(id string, at int64) (spec.Backup, error) {
 // backupsOf 是頁面要顯示的備份狀態。呼叫前要先拿 a.mu。
 func (a *Agent) backupsOf(id string, r *record) spec.Backups {
 	b := spec.Backups{Error: r.BackupError, List: a.backupList(id)}
-	if j := a.job; j != nil && j.id == id && j.kind != "bundle" {
+	if j := a.job; j != nil && j.id == id && (j.kind == "backup" || j.kind == "restore") {
 		b.Job, b.Percent, b.Error = j.kind, j.percent(), ""
 	}
 	return b
@@ -204,24 +204,31 @@ func (a *Agent) Restore(ctx context.Context, id string, at int64) error {
 		return err
 	}
 	rev := r.rev
-	err = a.begin(id, "restore", func(ctx context.Context, j *job) error {
+	return a.swap(id, r, "restore", "restoring", i.Running, func(ctx context.Context, j *job) error {
 		return a.restore(ctx, j, r, rev, b, i.Running)
 	}, func(err error) {
-		delete(a.busy, id)
-		delete(a.hold, id)
-		r.rev++
 		r.Dirty, r.BackupError = true, ""
 		if err != nil {
 			r.BackupError = said(err, "還原失敗，請通知管理員")
 		}
+	})
+}
+
+// swap 在背景關機、換掉東西（f），做完在鎖內呼叫 end；again 是做完要開起來。中間不能開關機，頁面顯示 state。
+func (a *Agent) swap(id string, r *record, kind, state string, again bool, f func(ctx context.Context, j *job) error, end func(err error)) error {
+	err := a.begin(id, kind, f, func(err error) {
+		delete(a.busy, id)
+		delete(a.hold, id)
+		r.rev++
+		end(err)
 		if r.Restoring != 0 {
 			r.Halted = true // 世界只有一半，不要自動重開
-		} else if i.Running {
+		} else if again {
 			r.Tries = 0
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			if err := a.start(ctx, r); err != nil {
-				log.Printf("%s 還原後開不起來：%v", id, err)
+				log.Printf("%s %s 後開不起來：%v", id, kind, err)
 			}
 		}
 		if err := a.save(); err != nil {
@@ -229,7 +236,7 @@ func (a *Agent) Restore(ctx context.Context, id string, at int64) error {
 		}
 	})
 	if err == nil {
-		a.busy[id], a.hold[id] = "restoring", i.Running
+		a.busy[id], a.hold[id] = state, again
 	}
 	return err
 }
