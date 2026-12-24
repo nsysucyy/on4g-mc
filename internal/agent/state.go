@@ -27,6 +27,7 @@ var hints = []struct{ find, reason string }{
 	{"Unable to locate requested project", "找不到這個模組包，檢查網址有沒有貼對"},
 	{"No files are available for the project", "這個模組包沒有這個遊戲版本，到模組包頁面看它支援哪些版本"},
 	{"not available from ", "沒有這個遊戲版本可以裝，換一個版本試試"},
+	{"Minecraft version '", "沒有這個遊戲版本可以裝，換一個版本試試"},
 	{"'install-fabric-loader' command failed", "沒有這個遊戲版本可以裝，換一個版本試試"},
 	{"Could not resolve user from Playerdb", "找不到 Minecraft ID，檢查白名單有沒有打錯"},
 	{"does not exist, requested for project", withdrawn},

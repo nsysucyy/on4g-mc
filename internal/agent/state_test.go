@@ -75,6 +75,7 @@ func TestCurseForgeReasons(t *testing.T) {
 		"The modpack authors have indicated this file is not allowed for project distribution. Please download the client zip":                "這個模組包的作者不開放",
 		"The authors of the mod 'Cool' have disallowed project distribution. Manually download the file 'cool.jar' from":                      "有模組的作者不開放",
 		"ERROR : Invalid parameter provided for 'install-modrinth-modpack' command: Version AAAAAAAA does not exist, requested for project x": "下架",
+		"ERROR : Invalid parameter provided for 'install-vanilla' command: Minecraft version '1.20.99' is not valid":                          "沒有這個遊戲版本",
 		"Requested file ID 7243862 for project 829758 not found":                                                                              "下架",
 	} {
 		if _, why := Classify(failed, false, []string{line, "[init] [ERROR] Failed to auto-install CurseForge modpack"}, time.Now()); !strings.Contains(why, want) {
