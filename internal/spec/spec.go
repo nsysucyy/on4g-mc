@@ -53,6 +53,14 @@ type Server struct {
 	Removed []string          `json:"removed,omitempty"` // 從模組包拿掉的檔案，安裝程式不要補回來；只有 mcagent 在用
 	Skip    map[string]string `json:"skip,omitempty"`    // 同上，檔案在 CurseForge 上的名字；它的安裝程式不看檔名
 	Need    []string          `json:"need,omitempty"`    // 安裝程式漏裝、伺服器也需要的模組 id；只有 mcagent 在用
+	Fetch   []Fetch           `json:"fetch,omitempty"`   // CurseForge 不給自動下載，要從 Modrinth 補的檔案；只有 mcagent 在用
+}
+
+// Fetch 是一個要從 Modrinth 補的檔案。用雜湊找，保證跟模組包要的是同一個。
+type Fetch struct {
+	SHA1 string `json:"sha1"`
+	Name string `json:"name"` // 檔名
+	Mod  string `json:"mod"`  // 給人看的名字
 }
 
 type Status struct {
@@ -83,6 +91,7 @@ type Status struct {
 	Short      []string `json:"short"`   // 自動拿掉的模組，少了它需要的別的模組
 	Broken     []string `json:"broken"`  // 自動拿掉的模組，自己出錯
 	Added      []string `json:"added"`   // 自動補回來的
+	Fetched    []string `json:"fetched"` // CurseForge 不給自動下載，改從 Modrinth 補的
 }
 
 // File 是資料夾裡的一個東西。
@@ -339,6 +348,13 @@ func (s Server) Env() []string {
 			"MODRINTH_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"), "MODRINTH_EXCLUDE_FILES="+strings.Join(each(s.Removed, exactly), "\n"), "MODRINTH_OVERRIDES_EXCLUSIONS="+strings.Join(each(s.Removed, glob), "\n"),
 			"MODRINTH_FORCE_INCLUDE_FILES="+strings.Join(s.needFiles(), "\n"))
 	case CurseForge:
+		if len(s.Fetch) > 0 { // dock/fetch.sh 會去補，放在安裝程式會找的地方
+			l := []string{}
+			for _, x := range s.Fetch {
+				l = append(l, x.SHA1+" "+x.Name)
+			}
+			env = append(env, "FETCH="+strings.Join(l, "\n"), "CF_DOWNLOADS_REPO=/data/.fetched")
+		}
 		return append(env, "TYPE=AUTO_CURSEFORGE", "CF_PAGE_URL="+s.Pinned(), "CF_IGNORE_MISSING_FILES="+strings.Join(s.Removed, "\n"),
 			"CF_EXCLUDE_MODS="+strings.Join(slices.Sorted(maps.Values(s.Skip)), "\n"), "CF_OVERRIDES_EXCLUSIONS="+strings.Join(each(s.Removed, glob), "\n"),
 			"CF_FORCE_INCLUDE_MODS="+strings.Join(s.needSlugs(), "\n"))

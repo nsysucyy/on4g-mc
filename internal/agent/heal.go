@@ -69,7 +69,7 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 		a.mu.Unlock()
 		return false
 	}
-	rev, need, lost := r.rev, slices.Clone(r.Server.Need), []string{}
+	kind, rev, need, lost := r.Server.Kind, r.rev, slices.Clone(r.Server.Need), []string{}
 	for _, m := range r.Dropped {
 		lost = append(lost, m.IDs...)
 	}
@@ -91,6 +91,12 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 	}
 	defer root.Close()
 	text := a.read(ctx, id, 5000)
+	missing, files := []lack(nil), []spec.Fetch(nil)
+	if kind == spec.CurseForge && !i.Running && i.ExitCode != 0 {
+		if missing = lacks(text); len(missing) > 0 {
+			files = known(root, missing)
+		}
+	}
 	f := doctor.Look(text, root, need, lost)
 	if f.Dead && f.Why == "" && !i.Running && i.ExitCode == 0 { // 當掉卻說是正常結束
 		f.Why, f.Lines = unknown, lastLines(strings.NewReader(text))
@@ -107,6 +113,9 @@ func (a *Agent) heal(ctx context.Context, id string) bool {
 	}
 	if r2, err := a.usable(id); err != nil || r2 != r || r.rev != rev {
 		return false // 剛好有人按了關機或重開
+	}
+	if len(missing) > 0 {
+		return a.fetch(ctx, r, i, missing, files, text)
 	}
 	// 以前就拿掉過的（新版模組包換了檔名又裝回來），世界裡沒有它的東西，可以再拿
 	fresh := func(m doctor.Mod) bool {

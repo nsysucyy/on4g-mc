@@ -139,7 +139,7 @@ func (c *Client) EnsureNetwork(ctx context.Context) error {
 func ContainerJSON(sv spec.Server, ip, dataDir string) map[string]any {
 	java, _ := spec.JavaTag(sv.Version)
 	mem := int64(sv.MemMB) << 20
-	return map[string]any{
+	m := map[string]any{
 		"Image":       Image + java,
 		"User":        fmt.Sprintf("%d:%d", UID, UID),
 		"Env":         sv.Env(),
@@ -167,6 +167,10 @@ func ContainerJSON(sv spec.Server, ip, dataDir string) map[string]any {
 			Network: map[string]any{"IPAMConfig": map[string]string{"IPv4Address": ip}},
 		}},
 	}
+	if sv.Kind == spec.CurseForge && len(sv.Fetch) > 0 { // 先補檔案，再照原本的方式開
+		m["Entrypoint"] = []string{"bash", "-c", fetchScript, "fetch", "/image/scripts/start"}
+	}
+	return m
 }
 
 func (c *Client) Create(ctx context.Context, sv spec.Server, ip, dataDir string) error {

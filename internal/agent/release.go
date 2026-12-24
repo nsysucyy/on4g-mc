@@ -123,7 +123,7 @@ func (a *Agent) Update(ctx context.Context, id, file string) error {
 			r.PackError = said(err, "更新失敗，請再試一次")
 			return
 		}
-		r.Was, r.Server.File, r.Gone = was, file, nil // 新版可能補上了以前沒附的
+		r.Was, r.Server.File, r.Gone, r.Server.Fetch = was, file, nil, nil // 新版可能補上了以前沒附的
 		r.reinstall()
 		a.prune(id)
 	})
@@ -165,7 +165,7 @@ func (a *Agent) Rollback(ctx context.Context, id string) error {
 			return
 		}
 		x := was.Server
-		r.Server.File, r.Server.Removed, r.Server.Skip, r.Server.Need = x.File, x.Removed, x.Skip, x.Need
+		r.Server.File, r.Server.Removed, r.Server.Skip, r.Server.Need, r.Server.Fetch = x.File, x.Removed, x.Skip, x.Need, x.Fetch
 		r.Was, r.Dropped, r.Gone, r.Dirty = nil, was.Dropped, was.Gone, true
 		r.reinstall()
 	})

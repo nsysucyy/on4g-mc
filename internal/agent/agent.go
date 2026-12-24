@@ -606,7 +606,7 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		if err != nil {
 			return st, false, false, err
 		}
-		st = spec.Status{ID: id, Bundle: b, Backups: bs, Release: r.release(), Dropped: []string{}, Short: []string{}, Broken: []string{}, Added: []string{}, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
+		st = spec.Status{ID: id, Bundle: b, Backups: bs, Release: r.release(), Dropped: []string{}, Short: []string{}, Broken: []string{}, Added: []string{}, Fetched: []string{}, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
 		for _, x := range r.Server.Need {
 			if !slices.Contains(r.Gone, x) {
 				st.Added = append(st.Added, x)
@@ -627,6 +627,11 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 			st.NetRx, st.NetTx = use.Rx, use.Tx
 			st.Online, st.MaxPlayers = use.online, use.max
 			st.Clock, st.ClockAt, st.ClockRuns = use.clock, use.clockAt, use.clockRuns
+		}
+		if u := use; i.Running && (i.Health == "healthy" || u.up == i.StartedAt) { // 開好了才能說補齊了
+			for _, x := range r.Server.Fetch {
+				st.Fetched = also(st.Fetched, x.Mod)
+			}
 		}
 		retry = false
 		switch {

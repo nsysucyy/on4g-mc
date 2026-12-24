@@ -86,6 +86,7 @@ type view struct {
 	Short      []string     `json:"short"`
 	Broken     []string     `json:"broken"`
 	Added      []string     `json:"added"`
+	Fetched    []string     `json:"fetched"`
 }
 
 // views 把名單和主機上的實際狀態合起來。連不到主機時名單照樣給，狀態是 unknown。
@@ -107,7 +108,7 @@ func (s *Web) views(ctx context.Context, list []spec.Server) (out []view, notice
 		if x, ok := st[sv.ID]; ok {
 			v.State, v.Reason, v.LastLines = shown(x), x.Reason, x.LastLines
 			v.MemUsedMB, v.CPUPercent, v.StartedAt, v.Bundle, v.Backups = x.MemUsedMB, x.CPUPercent, x.StartedAt, x.Bundle, x.Backups
-			v.Dropped, v.Short, v.Broken, v.Added = x.Dropped, x.Short, x.Broken, x.Added
+			v.Dropped, v.Short, v.Broken, v.Added, v.Fetched = x.Dropped, x.Short, x.Broken, x.Added, x.Fetched
 			v.Release = x.Release
 			v.SleepAt, v.ReadyAt, v.Clock, v.ClockAt, v.ClockRuns = x.SleepAt, x.ReadyAt, x.Clock, x.ClockAt, x.ClockRuns
 		} else if err == nil {

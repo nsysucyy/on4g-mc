@@ -77,6 +77,19 @@ func TestContainerJSON(t *testing.T) {
 	}
 }
 
+// 有要補的檔案才先跑補檔的腳本，其他的照映像檔原本的方式開。
+func TestFetchEntrypoint(t *testing.T) {
+	sv := server()
+	if m := ContainerJSON(sv, "x", "y"); m["Entrypoint"] != nil {
+		t.Error(m["Entrypoint"])
+	}
+	sv.Kind, sv.Fetch = spec.CurseForge, []spec.Fetch{{SHA1: "aa", Name: "a.jar"}}
+	e, _ := ContainerJSON(sv, "x", "y")["Entrypoint"].([]string)
+	if len(e) != 5 || e[0] != "bash" || e[4] != "/image/scripts/start" {
+		t.Error(e)
+	}
+}
+
 func TestCommandArgs(t *testing.T) {
 	got, err := commandArgs("say hi; rm -rf /")
 	if err != nil || !slices.Equal(got, []string{"rcon-cli", "--", "say hi; rm -rf /"}) {

@@ -120,12 +120,13 @@ const why = v => v.state === 'error' && h('div', { class: 'why', }, h('p', {}, v
 // fixed：很多模組包沒標清楚哪些模組不能裝在伺服器，開不起來時系統會自己處理
 const fixed = v => {
   const list = (text, l) => l?.length > 0 && [h('p', {}, text), h('ul', {}, l.map(x => h('li', {}, x)))];
-  const n = [v.dropped, v.short, v.broken, v.added].reduce((s, l) => s + (l?.length || 0), 0);
+  const n = [v.dropped, v.short, v.broken, v.added, v.fetched].reduce((s, l) => s + (l?.length || 0), 0);
   return n > 0 && h('details', { class: 'fixed' }, h('summary', {}, `自動處理了 ${n} 個模組，你不用做什麼`),
     list('這些在伺服器上開不起來（多半是畫面、音效用的），已經從伺服器拿掉：', v.dropped),
     list('這些要靠別的模組，但模組包沒有附，只好拿掉：', v.short),
     list('這些自己會出錯，一裝就整台開不起來，只好拿掉：', v.broken),
     list('這些伺服器也需要，已經補裝：', v.added),
+    list('這些 CurseForge 不給自動下載，已經從 Modrinth 補上同一個檔案：', v.fetched),
     h('p', {}, '你和朋友的電腦照常裝整個模組包。', (v.short?.length || v.broken?.length) > 0 && '如果進不去，把電腦上「只好拿掉」的那幾個也拿掉再試。'));
 };
 
@@ -516,7 +517,7 @@ function serverPage(id) {
       v.state === 'updating' && h('p', { class: 'note' }, '先存好世界，再換模組包的版本。可以先離開這一頁，會自己做完。'),
       countdown(v),
       why(v), short(v) && bigger(v) <= v.mem_mb && h('p', { class: 'note' }, me.admin ? '已經是主機能給的最大了。' : ['你的額度已經用滿了，', h('a', { href: '#/apply' }, '申請更多'), '，或刪掉別台再來加。']), up(v) && usage(v)]);
-    setFix(JSON.stringify([v.dropped, v.short, v.broken, v.added]), () => fixed(v));
+    setFix(JSON.stringify([v.dropped, v.short, v.broken, v.added, v.fetched]), () => fixed(v));
     const n = short(v) && bigger(v) > v.mem_mb ? bigger(v) : 0;
     setActs([v.state, off, n, n && v.cpu].join(), () => v.state !== 'suspended' && !['unknown', 'stopping', 'restoring', 'updating'].includes(v.state) && h('div', { class: 'row' },
         v.state === 'asleep' ? [act('start', '開機'), act('stop', '關機', 'quiet')] : off ? [n > 0 && grow(n, v.cpu), act('start', n ? '照樣開機' : '開機', n ? 'quiet' : null)] : [act('stop', '關機', 'quiet'), act('restart', '重開', 'quiet')]));

@@ -152,6 +152,11 @@ func TestEnv(t *testing.T) {
 	s.Skip = map[string]string{"mods/b.jar": "b-mod", "mods/a.jar": "a-mod"}
 	has(s.Env(), "CF_FORCE_INCLUDE_MODS=fabric-api\nathena", "CF_IGNORE_MISSING_FILES=mods/a.jar\nmods/b.jar",
 		"CF_EXCLUDE_MODS=a-mod\nb-mod", "CF_OVERRIDES_EXCLUSIONS=mods/a.jar\nmods/b.jar")
+	if e := strings.Join(s.Env(), " "); strings.Contains(e, "CF_DOWNLOADS_REPO") {
+		t.Error("沒有要補的檔案就不用給")
+	}
+	s.Fetch = []Fetch{{SHA1: "aa", Name: "a b.jar"}, {SHA1: "bb", Name: "c.jar"}}
+	has(s.Env(), "FETCH=aa a b.jar\nbb c.jar", "CF_DOWNLOADS_REPO=/data/.fetched")
 	s.Kind = "modrinth"
 	has(s.Env(), "MODRINTH_MODPACK_VERSION_TYPE=alpha+", "MODRINTH_IGNORE_MISSING_FILES=mods/a.jar\nmods/b.jar",
 		`MODRINTH_FORCE_INCLUDE_FILES=/(?i)(^|\/)fabric[-_ .]?api/`+"\n"+`/(?i)(^|\/)athena/`,
