@@ -48,6 +48,7 @@ type Server struct {
 	CPU     float64           `json:"cpu"`
 	Players []string          `json:"players"`           // 進白名單；第一個同時是 OP
 	Public  bool              `json:"public"`            // 有不用登入的狀態頁；只有網頁在用
+	Mute    bool              `json:"mute,omitempty"`    // 出錯時不要寄信；只有網頁在用
 	Open    bool              `json:"open"`              // 不用白名單，知道網址的人都能進
 	Removed []string          `json:"removed,omitempty"` // 從模組包拿掉的檔案，安裝程式不要補回來；只有 mcagent 在用
 	Skip    map[string]string `json:"skip,omitempty"`    // 同上，檔案在 CurseForge 上的名字；它的安裝程式不看檔名

@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"on4g-mc/internal/store"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
+
+	"on4g-mc/internal/spec"
+	"on4g-mc/internal/store"
 )
 
 type Mail struct {
@@ -58,4 +61,22 @@ func (s *Web) mailDecided(user, action, reason string) {
 	case "suspend":
 		s.send(Mail{u.Email, "你的 Minecraft 伺服器已停權", "原因：" + reason + "\n\n伺服器已經關機，資料還留著。有疑問請寫信到 " + adminMail + "。\n"})
 	}
+}
+
+// mailBroken 告訴主人伺服器出錯了。紀錄裡有玩家名字和位址，不放進信裡，請他到頁面看。
+func (s *Web) mailBroken(id string, v spec.Status) {
+	sv, err := s.db.Server(id)
+	if err != nil {
+		return
+	}
+	u, err := s.db.User(sv.Owner)
+	if err != nil || u.Status == "suspended" {
+		return
+	}
+	body := fmt.Sprintf("你的 Minecraft 伺服器「%s」出錯了，現在進不去。\n\n原因：%s\n", sv.Name, strings.ReplaceAll(v.Reason, "看下面最後幾行", "伺服器頁有最後幾行紀錄"))
+	if v.Release.Was != "" {
+		body += "\n之前更新過模組包。如果是更新後才這樣，可以按「換回上一版」。\n"
+	}
+	body += fmt.Sprintf("\n到這裡看怎麼處理、重新開機：\n%s/#/s/%s\n\n同一次出錯只寄這一封。不想再收到，可以在那一頁的「設定」關掉。\n", s.cfg.Origin, id)
+	s.send(Mail{u.Email, "Minecraft 伺服器「" + sv.Name + "」出錯了", body})
 }

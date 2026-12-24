@@ -554,13 +554,18 @@ function serverPage(id) {
       setBox.append(h('dl', { class: 'facts' }, row('類型', KIND[v.kind]), v.pack && row('模組包', v.pack), row('遊戲版本', v.version),
         row('硬碟', v.disk_gb + ' GB'), v.owner !== me.username && row('擁有者', v.owner)),
         h('p', { class: 'note' }, '遊戲版本和硬碟建好以後不能改。要換的話，先刪掉再開一台。'));
-      const pub = h('input', { type: 'checkbox', id: 'public', checked: v.public, onchange: async () => {
-        pub.disabled = true;
-        try { await api(`/servers/${id}/public`, { public: pub.checked }); await load(); toast(pub.checked ? '狀態頁公開了' : '狀態頁關掉了'); }
-        catch (x) { pub.checked = !pub.checked; toast(x.message); }
-        pub.disabled = false;
-      } });
-      setBox.prepend(sizeBox, verBox, h('div', { class: 'access' }, h('div', { class: 'agree' }, pub, h('label', { for: 'public' }, '公開狀態頁，不用登入就能看'))));
+      // tick 是按下去就生效的開關，沒存成會自己跳回來
+      const tick = (path, key, checked, label, on, off) => { const c = h('input', { type: 'checkbox', id: path, checked, onchange: async () => {
+        c.disabled = true;
+        try { await api(`/servers/${id}/${path}`, { [key]: c.checked }); await load(); toast(c.checked ? on : off); }
+        catch (x) { c.checked = !c.checked; toast(x.message); }
+        c.disabled = false;
+      } }); return h('div', { class: 'agree' }, c, h('label', { for: path }, label)); };
+      const whose = v.owner === me.username ? '我' : '主人';
+      setBox.prepend(sizeBox, verBox, h('div', { class: 'access' }, h('div', {},
+        tick('public', 'public', v.public, '公開狀態頁，不用登入就能看', '狀態頁公開了', '狀態頁關掉了'),
+        tick('alert', 'on', !v.mute, `出錯時寄信給${whose}`, '出錯時會寄信', '出錯時不會寄信'),
+        h('p', { class: 'hint' }, '同一次出錯只寄一封。休眠和自己關機不會寄。'))));
       const [box, value] = accessFields(v), err = h('p', { class: 'alert', role: 'alert', hidden: true });
       setBox.prepend(h('form', { class: 'access', noValidate: true, onsubmit: e => {
         e.preventDefault();
@@ -712,7 +717,7 @@ function sure(title, text, yes, label = '刪除', cls = 'danger') {
 }
 
 // ---- 管理
-const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', resize: '改大小', update: '更新模組包', rollback: '換回上一版', delete: '刪除', command: '下指令' };
+const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', alert: '改出錯通知', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', resize: '改大小', update: '更新模組包', rollback: '換回上一版', delete: '刪除', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };

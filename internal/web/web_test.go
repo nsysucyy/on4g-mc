@@ -905,6 +905,111 @@ func TestRelease(t *testing.T) {
 	}
 }
 
+// 出錯時寄信給主人：真的停住了才寄，同一次只寄一封。
+func TestAlert(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	id := s.create("amy", "one")
+	path := "/api/servers/" + id
+	for _, f := range s.mails() {
+		os.Remove(f)
+	}
+	start := time.Now()
+	sent := 0
+	at := func(min float64, state string, want int, why string) {
+		t.Helper()
+		s.api.mu.Lock()
+		x := s.api.st[id]
+		x.State, x.Reason, x.LastLines = state, "", nil
+		if state == "error" {
+			x.Reason, x.LastLines = "啟動失敗，看下面最後幾行", []string{"Amy_1 left the game"}
+		}
+		s.api.st[id] = x
+		s.api.mu.Unlock()
+		s.h.Sample(context.Background(), start.Add(time.Duration(min*float64(time.Minute))))
+		sent += want
+		if n := len(s.mails()); n != sent {
+			t.Fatalf("%s：%g 分時 %s，有 %d 封，應該 %d 封", why, min, state, n, sent)
+		}
+	}
+	at(0, "installing", 0, "正在裝")
+	at(1, "error", 0, "剛出錯，可能馬上就好")
+	at(1.5, "starting", 0, "自己重試")
+	at(2, "error", 0, "重新算起")
+	at(2.5, "error", 0, "還不到一分鐘")
+	at(3, "error", 1, "真的停住了")
+	b, err := os.ReadFile(s.mails()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m Mail
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.To != "amy@onlte.com" || !strings.Contains(m.Subject, "one") || !strings.Contains(m.Body, "啟動失敗") || !strings.Contains(m.Body, origin+"/#/s/"+id) || !strings.Contains(m.Body, "設定") {
+		t.Error(m)
+	}
+	if strings.Contains(m.Body, "看下面") || strings.Contains(m.Body, "Amy_1") || strings.Contains(m.Body, "換回上一版") {
+		t.Error("信裡沒有下面那幾行，也沒有更新過：", m.Body)
+	}
+	at(10, "error", 0, "同一次只寄一封")
+	at(11, "installing", 0, "主人按重開")
+	at(13, "error", 0, "主人知道了，正在試")
+	at(100, "error", 0, "過很久也一樣")
+	at(101, "stopped", 0, "關機")
+	at(102, "running", 0, "修好了")
+	at(103, "error", 0, "又出錯")
+	at(105, "error", 1, "新的一次")
+	at(106, "running", 0, "好了")
+	at(107, "error", 0, "")
+	at(110, "error", 0, "一小時內不寄第二封")
+	at(165.5, "error", 1, "過了一小時還沒好")
+
+	// 可以關掉；關著的時候出錯，打開後不會補寄
+	at(300, "running", 0, "")
+	s.ok("amy", "POST", path+"/alert", `{"on":false}`)
+	if s.ok("amy", "GET", path, "")["mute"] != true {
+		t.Error("畫面要知道關掉了")
+	}
+	at(301, "error", 0, "")
+	at(303, "error", 0, "關掉了")
+	s.ok("amy", "POST", path+"/alert", `{"on":true}`)
+	at(304, "error", 0, "主人就在頁面上")
+	if c, _ := s.call("bob", "POST", path+"/alert", `{"on":true}`); c != 404 {
+		t.Error("別人不能改：", c)
+	}
+	if c, _ := s.call("amy", "POST", path+"/alert", `x`); c != 400 {
+		t.Error(c)
+	}
+
+	// 剛更新過的，說可以換回來
+	at(500, "running", 0, "")
+	s.api.mu.Lock()
+	x := s.api.st[id]
+	x.Release = spec.Release{File: "version2", Was: "version1"}
+	s.api.st[id] = x
+	s.api.mu.Unlock()
+	at(501, "error", 0, "")
+	at(503, "error", 1, "")
+	l := s.mails()
+	if b, _ := os.ReadFile(l[len(l)-1]); !strings.Contains(string(b), "換回上一版") {
+		t.Error(string(b))
+	}
+
+	// 停權的自己知道原因
+	at(700, "running", 0, "")
+	s.ok("boss", "POST", "/api/admin/users/amy/suspend", `{"reason":"測試"}`)
+	sent++ // 停權本來就有一封
+	at(701, "error", 0, "")
+	at(703, "error", 0, "停權中不寄")
+}
+
+func (s *site) mails() []string {
+	l, _ := filepath.Glob(s.outbox + "/*.json")
+	slices.SortFunc(l, func(a, b string) int { return strings.Compare(filepath.Base(a), filepath.Base(b)) })
+	return l
+}
+
 func TestResize(t *testing.T) {
 	s := setup(t)
 	s.approve("amy") // 8 GB、4 核

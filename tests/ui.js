@@ -229,6 +229,16 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await open1.getByText('找不到這個狀態頁').waitFor();
     await look(open1, '17 沒公開');
     await p.getByLabel(/公開狀態頁/).check();
+    await p.getByText('狀態頁公開了').waitFor();
+    check(await p.getByLabel('出錯時寄信給我').isChecked(), size + '｜預設出錯會寄信');
+    await p.getByLabel('出錯時寄信給我').uncheck();
+    await p.getByText('出錯時不會寄信').waitFor();
+    await p.reload();
+    await p.getByRole('tab', { name: '設定' }).click();
+    check(!await p.getByLabel('出錯時寄信給我').isChecked(), size + '｜關掉出錯通知會記住');
+    await look(p, '39 出錯通知');
+    await p.getByLabel('出錯時寄信給我').check();
+    await p.getByText('出錯時會寄信').waitFor();
     await p.getByRole('button', { name: '複製狀態頁連結' }).click();
     check(await p.evaluate(() => navigator.clipboard.readText()) === `${base}/#/status/${name}`, size + '｜複製得到狀態頁連結');
     await open1.close();

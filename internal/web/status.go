@@ -28,6 +28,11 @@ func (s *Web) Sample(ctx context.Context, now time.Time) bool {
 			log.Print(err)
 			return true
 		}
+		if tell, err := s.db.Broken(id, v.State, now); err != nil {
+			log.Print(err)
+		} else if tell {
+			s.mailBroken(id, v)
+		}
 	}
 	if err := s.db.PruneSamples(now); err != nil {
 		log.Print(err)
@@ -61,6 +66,25 @@ func (s *Web) status(w http.ResponseWriter, r *http.Request) {
 		"version": sv.Version, "open": sv.Open, "state": v.State, "started_at": v.StartedAt, "sleep_at": v.SleepAt, "ready_at": v.ReadyAt,
 		"clock": v.Clock, "clock_at": v.ClockAt, "clock_runs": v.ClockRuns,
 		"online": v.Online, "max": v.MaxPlayers, "check": v.Check, "check_ms": v.CheckMS, "checked_at": v.CheckedAt, "avg_ms": h.AvgMS, "hours": h.Hours, "days": h.Days})
+}
+
+// setAlert 是出錯時要不要寄信給主人。
+func (s *Web) setAlert(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {
+	var in struct{ On bool }
+	err := decode(w, r, &in)
+	if err == nil {
+		err = s.db.SetMute(sv.ID, !in.On)
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	detail := "關閉"
+	if in.On {
+		detail = "打開"
+	}
+	s.audit(m.Username, "alert", sv.Name, detail)
+	s.json(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Web) setPublic(w http.ResponseWriter, r *http.Request, m me, sv spec.Server) {

@@ -86,6 +86,9 @@ var added = []string{
 	"users ADD COLUMN a_cpu REAL NOT NULL DEFAULT 0",
 	"servers ADD COLUMN open INTEGER NOT NULL DEFAULT 0",
 	"servers ADD COLUMN public INTEGER NOT NULL DEFAULT 0",
+	"servers ADD COLUMN mute INTEGER NOT NULL DEFAULT 0",
+	"servers ADD COLUMN broke INTEGER NOT NULL DEFAULT 0", // 這次出錯從什麼時候開始，0 是沒出錯
+	"servers ADD COLUMN told INTEGER NOT NULL DEFAULT 0",  // 上次寄出錯通知的時間
 	"samples ADD COLUMN rx INTEGER NOT NULL DEFAULT 0",
 	"samples ADD COLUMN tx INTEGER NOT NULL DEFAULT 0",
 	"samples ADD COLUMN ok INTEGER", // 沒有測是 NULL
@@ -360,11 +363,11 @@ func (s *Store) create(sv spec.Server, limited bool) error {
 	return tx.Commit()
 }
 
-const serverCols = `id,name,owner,kind,version,pack,mem,disk,cpu,players,open,public`
+const serverCols = `id,name,owner,kind,version,pack,mem,disk,cpu,players,open,public,mute`
 
 func scanServer(r interface{ Scan(...any) error }) (sv spec.Server, err error) {
 	var players string
-	err = r.Scan(&sv.ID, &sv.Name, &sv.Owner, &sv.Kind, &sv.Version, &sv.Pack, &sv.MemMB, &sv.DiskGB, &sv.CPU, &players, &sv.Open, &sv.Public)
+	err = r.Scan(&sv.ID, &sv.Name, &sv.Owner, &sv.Kind, &sv.Version, &sv.Pack, &sv.MemMB, &sv.DiskGB, &sv.CPU, &players, &sv.Open, &sv.Public, &sv.Mute)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sv, ErrNotFound
 	}

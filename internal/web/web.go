@@ -99,6 +99,7 @@ func New(cfg Config, db *store.Store, api agentclient.API, who SSO) *Web {
 	s.mux.HandleFunc("POST /api/servers/{id}/size", s.server(true, s.resize))
 	s.mux.HandleFunc("GET /api/status/{name}", s.status)
 	s.mux.HandleFunc("POST /api/servers/{id}/public", s.server(true, s.setPublic))
+	s.mux.HandleFunc("POST /api/servers/{id}/alert", s.server(true, s.setAlert))
 	s.mux.HandleFunc("POST /api/servers/{id}/bundle", s.server(true, s.bundle))
 	s.mux.HandleFunc("GET /api/servers/{id}/bundle", s.server(false, s.download))
 	s.mux.HandleFunc("POST /api/servers/{id}/backup", s.server(true, s.backup))
