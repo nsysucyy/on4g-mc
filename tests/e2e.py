@@ -273,6 +273,39 @@ def game():
     say("newest", "gamerule pvp true")  # 接下來的備份裡是「可以互打」，還原後要自己關掉
 
 
+
+def plan():
+    """排程：廣播、下指令、重開；重開前會在遊戲裡提醒"""
+    def logs(n): return subprocess.run(["docker", "logs", "--since", "200s", "mc-" + ids[n]], capture_output=True, text=True).stdout
+    def began(n): return subprocess.run(["docker", "inspect", "-f", "{{.State.StartedAt}}", "mc-" + ids[n]], capture_output=True, text=True).stdout
+    if time.time() % 60 > 45:
+        time.sleep(20)
+    now = int(time.time() // 60 + 8 * 60) % 1440  # 台灣時間的第幾分鐘
+    mark = (time.time() // 60 + 1) * 60  # 廣播的時間，再一分鐘是重開
+    was = {n: began(n) for n in ids}
+    for n in ids:
+        l = [{"at": (now + 1) % 1440, "days": 127, "do": "say", "text": "hello 大家"}, {"at": (now + 1) % 1440, "days": 127, "do": "command", "text": "/time set 6000"}]
+        if n != "newest":
+            l.append({"at": (now + 2) % 1440, "days": 127, "do": "restart"})
+        c, r = api("amy", f"/api/servers/{ids[n]}/tasks", {"tasks": l})
+        check(c == 200, f"{n} 加了排程 {r}")
+    c, r = api("amy", f"/api/servers/{ids['mid']}/tasks", {"tasks": [{"at": 1, "days": 1, "do": "say", "text": "a\nop x"}]})
+    check(c == 400, f"排程也不能夾帶第二行指令 {r}")
+    time.sleep(mark + 15 - time.time())
+    for n in ids:
+        t = logs(n)
+        check(t.count("hello 大家") == 1 and "6000" in t, f"{n} 時間到了：廣播一次、指令也做了")
+        check((t.count("分鐘後會重開") >= 1) == (n != "newest"), f"{n} 重開前有沒有提醒 {[x[-60:] for x in t.splitlines() if '分鐘後' in x]}")
+    time.sleep(mark + 75 - time.time())
+    t = time.time()
+    while time.time() - t < 200 and any(v["state"] != "running" for v in api("amy", "/api/servers")[1]["servers"]):
+        time.sleep(2)
+    for n in ids:
+        l = api("amy", f"/api/servers/{ids[n]}")[1]["tasks"]
+        check((began(n) != was[n]) == (n != "newest") and all(x["result"] == "ok" and x["next"] > time.time() for x in l), f"{n} 該重開的才重開 {[(x['do'], x['result']) for x in l]}")
+        api("amy", f"/api/servers/{ids[n]}/tasks", {"tasks": []})
+
+
 for x in ("mcagent", "mcweb"):  # 每次都重編，不然會測到上次的舊程式
     subprocess.run(["go", "build", "-o", str(BIN / x), "./cmd/" + x], check=True, cwd=pathlib.Path(__file__).parent.parent, env=os.environ | {"CGO_ENABLED": "0"})
 
@@ -320,6 +353,7 @@ try:
         bundle("modrinth", True)
     else:
         game()
+        plan()
         bundle("mid", True)
         backups(["old", "newest"])
         time.sleep(6)

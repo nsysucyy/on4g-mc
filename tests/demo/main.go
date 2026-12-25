@@ -41,6 +41,7 @@ type box struct {
 	was     string    // 還原前的狀態
 	release spec.Release
 	gone    time.Time // 什麼時候刪的
+	tasks   []spec.TaskState
 }
 
 type fake struct {
@@ -66,7 +67,7 @@ func (f *fake) Create(_ context.Context, sv spec.Server) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b := &box{sv: sv, state: "stopped"}
-	b.backups.List = []spec.Backup{}
+	b.backups.List, b.tasks = []spec.Backup{}, []spec.TaskState{}
 	f.m[sv.ID] = b
 	switch sv.Kind { // 裝好的是舊的那一版
 	case spec.Modrinth:
@@ -197,7 +198,7 @@ func (f *fake) List(context.Context) (map[string]spec.Status, error) {
 				b.state, b.started = "starting", time.Now()
 			}
 		}
-		st := spec.Status{ID: id, State: b.state, Backups: b.backups, Release: b.release, Asleep: b.slept && b.state == "stopped", LastLines: []string{}}
+		st := spec.Status{ID: id, State: b.state, Backups: b.backups, Tasks: b.tasks, Release: b.release, Asleep: b.slept && b.state == "stopped", LastLines: []string{}}
 		switch b.state {
 		case "running":
 			st.MemUsedMB, st.CPUPercent, st.StartedAt = b.sv.MemMB*68/100, 38+float64(time.Now().Unix()%7), b.started.Unix()
@@ -387,6 +388,25 @@ func (f *fake) SetPlay(ctx context.Context, id string, to spec.Play) (live, agai
 		err = f.Restart(ctx, id)
 	}
 	return
+}
+
+// SetTasks：新的假裝昨天做過了，才看得到上次的結果。
+func (f *fake) SetTasks(_ context.Context, id string, l []spec.Task) error {
+	return f.with(id, func(b *box) error {
+		out := []spec.TaskState{}
+		for _, t := range l {
+			st := spec.TaskState{Task: t, Next: t.Next(time.Now()).Unix()}
+			for _, x := range b.tasks {
+				if x.Task == t {
+					st = x
+					st.Last, st.Result = time.Now().Add(-20*time.Hour).Unix(), map[string]string{"restart": "ok", "say": "off", "command": "fail"}[t.Do]
+				}
+			}
+			out = append(out, st)
+		}
+		b.tasks = out
+		return nil
+	})
 }
 
 func (f *fake) Resize(ctx context.Context, id string, to spec.Size) (on bool, err error) {

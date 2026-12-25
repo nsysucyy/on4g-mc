@@ -158,7 +158,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.getByText('運作中').first().waitFor({ timeout: 12000 });
     await p.getByRole('button', { name: '複製', exact: true }).click();
     check(await p.evaluate(() => navigator.clipboard.readText()) === name + '.mc.onlte.com', size + '｜複製到的是網址');
-    await p.getByLabel('指令').fill('list');
+    await p.getByLabel('指令', { exact: true }).fill('list');
     await p.getByRole('button', { name: '送出' }).click();
     await p.locator('.console').getByText('執行 list').waitFor();
     const text = await p.locator('.console').innerText();
@@ -171,6 +171,45 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     check(await cpu() !== before, size + '｜用量會自己更新');
     check(await p.evaluate(() => document.activeElement.textContent) === '重開', size + '｜更新時不搶走焦點');
     check(await p.getByRole('button', { name: '送出' }).evaluate(e => e.getBoundingClientRect().height) < 50, size + '｜按鈕的字不折行');
+    // 排程
+    await p.getByRole('tab', { name: '排程' }).click();
+    const plan = p.locator('.plans'), addPlan = p.getByRole('button', { name: '加入排程' });
+    await plan.getByText('還沒有排程').waitFor();
+    check(await p.locator('#t-text').isHidden() && await p.locator('#t-at').inputValue() === '05:00', size + '｜預設是每天清晨重開');
+    await addPlan.click();
+    await plan.getByText('每天 05:00').waitFor();
+    check(/重開/.test(await plan.innerText()) && /下次 (今天|明天) 05:00/.test(await plan.innerText()), size + '｜加了排程，看得到下次什麼時候');
+    await addPlan.click();
+    await p.getByText('已經有一個一樣的排程了').waitFor();
+    await p.locator('.pick label', { hasText: '廣播' }).click();
+    await addPlan.click();
+    await p.getByText('請寫要廣播的話').waitFor();
+    check(await p.locator('.deep .alert:visible').count() === 1, size + '｜沒寫字會說');
+    await p.locator('#t-text').fill('<b>十二點了</b>，記得睡覺');
+    await p.locator('#t-at').fill('00:00');
+    for (const d of '一二三四五') await p.getByLabel('星期' + d).uncheck({ force: true });
+    await p.waitForTimeout(5500);
+    check(await p.locator('#t-text').inputValue() !== '' && !await p.getByLabel('星期三').isChecked(), size + '｜填到一半不會被更新蓋掉');
+    check(await p.locator('.deep .alert:visible').count() === 0, size + '｜開始改，錯誤就收起來');
+    await look(p, '44 加排程');
+    await addPlan.click();
+    await plan.getByText('週末 00:00').waitFor();
+    check(await plan.locator('b b').count() === 0 && /<b>十二點了/.test(await plan.innerText()), size + '｜廣播的字只當文字');
+    for (const d of '日六') await p.getByLabel('星期' + d).uncheck({ force: true });
+    await p.locator('#t-text').fill('嗨');
+    await addPlan.click();
+    await p.getByText('至少選一天').waitFor();
+    await p.getByLabel('星期三').check({ force: true });
+    await p.locator('.pick label', { hasText: '下指令' }).click();
+    await p.locator('#t-text').fill('time set day');
+    await p.locator('#t-at').fill('18:30');
+    await addPlan.click();
+    await plan.getByText('星期三 18:30').waitFor();
+    check(/做好了/.test(await plan.innerText()) && /沒開，跳過/.test(await plan.innerText()), size + '｜看得到上次有沒有做成');
+    await look(p, '45 排程');
+    await p.getByRole('button', { name: '拿掉 週末 00:00 的廣播' }).click();
+    await p.getByText('拿掉了').waitFor();
+    check(await plan.locator('li').count() === 2, size + '｜拿掉一個，其他還在');
     await p.getByRole('tab', { name: '設定' }).click();
     check(await p.getByLabel('一起玩的人').inputValue() === 'Amy_1, Bob', size + '｜設定看得到名單');
     await look(p, '7 設定');
@@ -231,7 +270,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     check(await open1.locator('.strip .warn, .strip .bad').count() > 0, size + '｜連不上的日子看得出來');
     await look(open1, '16 狀態頁');
     // 遊戲時間、天色、倒數
-    const say = async t => { await p.getByRole('tab').first().click(); await p.getByLabel('指令').fill(t); await p.getByRole('button', { name: '送出' }).click(); await p.waitForTimeout(3300); }; // 公開頁最多舊 3 秒
+    const say = async t => { await p.getByRole('tab').first().click(); await p.getByLabel('指令', { exact: true }).fill(t); await p.getByRole('button', { name: '送出' }).click(); await p.waitForTimeout(3300); }; // 公開頁最多舊 3 秒
     const clockAt = async () => { const [h, m] = (await open1.locator('.clock [role=timer]').innerText()).split(':').map(Number); return h * 60 + m; };
     const c0 = await clockAt(); await open1.waitForTimeout(3000);
     const ran = (await clockAt() - c0 + 1440) % 1440;
@@ -274,7 +313,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await open1.close();
     // 世界備份：看得到清單、能馬上備份、還原要先確認
     await p.getByRole('tab', { name: '備份' }).click();
-    const saves = p.locator('.saves li');
+    const saves = p.locator('.access .saves li');
     check(await saves.count() === 4 && /^今天 04:20/.test(await saves.first().innerText()), size + '｜看得到每天的備份');
     await look(p, '27 備份');
     await p.getByRole('button', { name: '現在備份' }).click();
@@ -369,7 +408,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await p.locator('.world', { hasText: name }).getByRole('link').first().click();
     await p.getByRole('button', { name: '開機', exact: true }).click();
     await p.getByText('運作中').first().waitFor({ timeout: 12000 });
-    await p.getByLabel('指令').fill('休眠');
+    await p.getByLabel('指令', { exact: true }).fill('休眠');
     await p.getByRole('button', { name: '送出' }).click();
     await p.getByText('20 分鐘沒人在線').waitFor();
     check(await p.locator('.hero .state').innerText() === '休眠中', size + '｜自動關機的標休眠中');
@@ -460,6 +499,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
       await boss.getByRole('button', { name: '開伺服器' }).click();
       await boss.getByText('安裝中').first().waitFor();
     }
+    check(await boss.locator('.tabs').evaluate(e => e.scrollWidth <= e.clientWidth && document.documentElement.scrollWidth <= innerWidth && [...e.children].every(b => b.offsetHeight < 60)), size + '｜管理員的五個分頁放得下');
     await boss.getByRole('tab', { name: '檔案' }).click();
     await boss.locator('#upload').setInputFiles([{ name: 'journeymap-1.20.1-5.9.18-forge.jar', mimeType: 'application/java-archive', buffer: Buffer.alloc(2400000) }, { name: 'jei.jar', mimeType: 'application/java-archive', buffer: Buffer.alloc(3000) }]);
     await boss.getByText('傳好了 2 個檔案').waitFor();

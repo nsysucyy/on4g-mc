@@ -82,6 +82,8 @@ type record struct {
 	BackupError string `json:"backup_error"` // 上次備份或還原失敗的原因
 	Restoring   int64  `json:"restoring"`    // 正在換成這個時間的備份；世界只有一半，不能開
 
+	Tasks []planned `json:"tasks,omitempty"` // 排程
+
 	Was       *before `json:"was,omitempty"`        // 上次更新模組包之前的樣子
 	PackError string  `json:"pack_error,omitempty"` // 上次更新或換回失敗的原因
 
@@ -609,7 +611,7 @@ func (a *Agent) status(ctx context.Context, id string) (st spec.Status, retry, o
 		if err != nil {
 			return st, false, false, err
 		}
-		st = spec.Status{ID: id, Bundle: b, Backups: bs, Release: r.release(), Dropped: []string{}, Short: []string{}, Broken: []string{}, Added: []string{}, Fetched: []string{}, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
+		st = spec.Status{ID: id, Bundle: b, Backups: bs, Tasks: r.tasks(), Release: r.release(), Dropped: []string{}, Short: []string{}, Broken: []string{}, Added: []string{}, Fetched: []string{}, LastLines: []string{}, Check: use.check, CheckMS: use.ms, CheckedAt: use.checked}
 		for _, x := range r.Server.Need {
 			if !slices.Contains(r.Gone, x) {
 				st.Added = append(st.Added, x)
@@ -895,6 +897,7 @@ func (a *Agent) Sample(ctx context.Context) {
 	for id, st := range l {
 		wg.Go(func() { a.ask(ctx, id, st) })
 		wg.Go(func() { a.rules(ctx, id, st) })
+		wg.Go(func() { a.plan(ctx, id, st) })
 		if st.StartedAt == 0 {
 			continue
 		}

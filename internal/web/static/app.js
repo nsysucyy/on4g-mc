@@ -432,15 +432,15 @@ function serverPage(id) {
     try { for (const l of (await api(`/servers/${id}/command`, { line: text })).output.split('\n')) if (l.trim()) print(l, 'mine'); }
     catch (x) { print(x.message, 'err'); }
   } }, line, sendBtn);
-  const setBox = h('div', { hidden: true }), saveBox = h('div', { hidden: true }), conBox = h('div', {}, con, say);
+  const setBox = h('div', { hidden: true }), saveBox = h('div', { hidden: true }), planBox = h('div', { hidden: true }), conBox = h('div', {}, con, say);
   const fileBox = me.admin && h('div', { hidden: true });
   let filesOpen;
-  const tabs = [['主控台', conBox], ['備份', saveBox], ['設定', setBox], fileBox && ['檔案', fileBox]].filter(Boolean).map(([text, box], i, all) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(!i), onclick: e => {
+  const tabs = [['主控台', conBox], ['備份', saveBox], ['排程', planBox], ['設定', setBox], fileBox && ['檔案', fileBox]].filter(Boolean).map(([text, box], i, all) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(!i), onclick: e => {
     for (const b of e.target.parentNode.children) b.setAttribute('aria-selected', String(b === e.target));
     for (const [, x] of all) x.hidden = x !== box;
     if (box === fileBox && !filesOpen) { filesOpen = true; files(id, fileBox); }
   } }, text));
-  page.replaceChildren(h('div', { class: 'full on-stone' }, hero, h('div', { class: 'tabs', role: 'tablist' }, tabs), h('div', { class: 'deep' }, conBox, saveBox, setBox, fileBox)));
+  page.replaceChildren(h('div', { class: 'full on-stone' }, hero, h('div', { class: 'tabs', role: 'tablist' }, tabs), h('div', { class: 'deep' }, conBox, saveBox, planBox, setBox, fileBox)));
 
   function print(text, cls) {
     const stick = con.scrollHeight - con.scrollTop - con.clientHeight < 40;
@@ -546,6 +546,53 @@ function serverPage(id) {
     };
     return form;
   }
+  // 排程：每個都是「哪幾天、幾點、做什麼」，改的時候整份一起送
+  const [planList, setPlan] = slot('plans');
+  let tasks = [];
+  const putTasks = (l, said) => api(`/servers/${id}/tasks`, { tasks: l.map(({ at, days, do: what, text }) => ({ at, days, do: what, ...(text && { text }) })) }).then(() => { toast(said); return load(); });
+  const plans = v => setPlan(JSON.stringify([v.tasks, twTime(nowSec())]), () => {
+    tasks = v.tasks || [];
+    return [h('h2', {}, '排程'), tasks.length ? h('ul', { class: 'saves' }, tasks.map(t => { const name = `${daysOf(t.days)} ${clockOf(t.at)}`; return h('li', {},
+      h('div', {}, h('b', {}, name), h('span', {}, DO[t.do] + (t.text ? `：${t.text}` : '')),
+        h('span', { class: 'hint' }, `下次 ${twTime(t.next)}`), t.last > 0 && h('span', { class: 'hint' }, `上次 ${twTime(t.last)}，${DONE[t.result] || ''}`)),
+      h('button', { type: 'button', class: 'quiet', 'aria-label': `拿掉 ${name} 的${DO[t.do]}`, onclick: e => busy(e.target, () => putTasks(tasks.filter(x => x !== t), '拿掉了')) }, '拿掉')); }))
+      : h('p', { class: 'note' }, '還沒有排程。模組伺服器開久了會變慢，每天清晨重開一次會順很多。')];
+  });
+  function planForm() {
+    const time = h('input', { type: 'time', id: 't-at', value: '05:00', required: true }), text = h('input', { id: 't-text', maxLength: 200, autocomplete: 'off' });
+    const label = h('label', { for: 't-text' }), hint = h('p', { class: 'hint' }), err = h('p', { class: 'alert', role: 'alert', hidden: true });
+    const textBox = h('div', { class: 'field' }, label, text), send = h('button', {}, '加入排程');
+    const what = () => form.querySelector('[name=do]:checked').value;
+    const sync = () => {
+      const w = what();
+      textBox.hidden = w === 'restart';
+      label.textContent = w === 'say' ? '要說什麼' : '要下的指令';
+      text.placeholder = w === 'say' ? '例如 十二點了，記得睡覺' : '例如 time set day';
+      hint.textContent = w === 'restart' ? '重開前 5 分鐘和 1 分鐘會在遊戲裡提醒，世界會先存好。沒開或休眠時會跳過。'
+        : w === 'say' ? '在線上的人都會在聊天看到。沒開或休眠時會跳過。' : '跟在主控台輸入一樣，一次一行。沒開或休眠時會跳過。';
+    };
+    const form = h('form', { noValidate: true, oninput: () => err.hidden = true, onsubmit: async e => {
+      e.preventDefault();
+      err.hidden = true;
+      send.disabled = true;
+      try {
+        const [hh, mm] = time.value.split(':').map(Number), w = what();
+        if (!time.value) throw new Error('請選時間');
+        const days = [...form.querySelectorAll('.week input:checked')].reduce((n, x) => n | 1 << x.value, 0);
+        await putTasks([...tasks, { at: hh * 60 + mm, days, do: w, text: w === 'restart' ? '' : text.value.trim() }], '加進排程了');
+        text.value = '';
+      } catch (x) { err.textContent = x.message; err.hidden = false; }
+      send.disabled = false;
+    } }, h('h2', {}, '加一個'),
+    h('fieldset', {}, h('legend', {}, '做什麼'), h('div', { class: 'pick' }, Object.entries(DO).map(([k, t], i) => h('label', {}, h('input', { type: 'radio', name: 'do', value: k, checked: !i, onchange: sync }), t)))),
+    textBox,
+    h('div', { class: 'field at' }, h('label', { for: 't-at' }, '幾點（台灣時間）'), time),
+    h('fieldset', {}, h('legend', {}, '哪幾天'), h('div', { class: 'week' }, [...WEEK].map((d, i) => h('label', {}, h('input', { type: 'checkbox', value: i, checked: true, 'aria-label': '星期' + d }), h('span', { 'aria-hidden': 'true' }, d))))),
+    hint, err, h('div', {}, send));
+    sync();
+    return form;
+  }
+  planBox.append(planList, planForm());
   let all; // 模組包出過的每一版；還沒問到是 undefined
   const change = (path, body, said) => api(`/servers/${id}/${path}`, body).then(() => { toast(said); return load(); }, e => toast(e.message));
   // versions 是模組包的版本：鎖在裝好的那一版，有新的由主人決定要不要換
@@ -608,6 +655,7 @@ function serverPage(id) {
     setSize(JSON.stringify([v.mem_mb, v.cpu, v.limit]), () => sizeForm(v));
     sizeNote(v);
     askPlay(v).then(() => { if (mine === token) playNote(v); });
+    plans(v);
     const s = v.backups, still = ['suspended', 'installing', 'unknown'].includes(v.state), wait = still || !!s.job || v.bundle?.state === 'packing';
     const back = b => sure(`換回${dayTime(b.at).replace(/^\d/, ' $&')} 的世界`, (off ? '' : '伺服器會先關機，正在玩的人會斷線，換好再自己開回來。') + '這個時間以後蓋的東西都會不見。現在的世界會先另存一份，後悔了可以再換回來。',
       () => api(`/servers/${id}/restore`, { at: b.at }).then(load, e => toast(e.message)), '還原');
@@ -684,6 +732,12 @@ function bars(title, rows, most, top, say, ends, under) {
 const SAVED = { auto: '自動備份', manual: '手動備份', before: '還原前存的', update: '更新前存的' };
 // dayTime：今天 04:20、昨天 04:20、12/21 04:20
 const dayTime = t => { const d = new Date(t * 1000), n = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t * 1000).setHours(0, 0, 0, 0)) / 864e5); return (n === 0 ? '今天' : n === 1 ? '昨天' : `${d.getMonth() + 1}/${d.getDate()}`) + ` ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+// 排程的日子一天一個位元，星期日是 1
+const DO = { restart: '重開', say: '廣播', command: '下指令' }, DONE = { ok: '做好了', off: '那時候沒開，跳過', fail: '沒做成' }, WEEK = '日一二三四五六';
+const daysOf = n => n === 127 ? '每天' : n === 62 ? '平日' : n === 65 ? '週末' : '星期' + [...WEEK].filter((_, i) => n >> i & 1).join('、');
+const clockOf = m => `${String(m / 60 | 0).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+// 排程這頁都寫台灣時間，跟設定的鐘點對得起來，人在國外也一樣
+const twTime = t => { const m = t / 60 + 480 | 0, n = (m / 1440 | 0) - ((Date.now() / 6e4 + 480) / 1440 | 0), d = new Date(m * 6e4); return ({ '-1': '昨天', 0: '今天', 1: '明天' }[n] || `${d.getUTCMonth() + 1}/${d.getUTCDate()}`) + ' ' + clockOf(m % 1440); };
 const size = n => n >= 1e9 ? (n / 1e9).toFixed(n >= 1e10 ? 1 : 2) + ' GB' : n >= 1e6 ? Math.round(n / 1e6) + ' MB' : n ? '不到 1 MB' : '0 MB';
 const ago = t => { const m = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60)); return m >= 2880 ? Math.floor(m / 1440) + ' 天' : m >= 60 ? Math.floor(m / 60) + ' 小時' : m ? m + ' 分鐘' : '剛開'; };
 
@@ -798,7 +852,7 @@ function sure(title, text, yes, label = '刪除', cls = 'danger') {
 }
 
 // ---- 管理
-const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', alert: '改出錯通知', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', resize: '改大小', play: '改遊戲設定', update: '更新模組包', rollback: '換回上一版', delete: '刪除', undelete: '還原', command: '下指令' };
+const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', alert: '改出錯通知', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', resize: '改大小', play: '改遊戲設定', tasks: '改排程', update: '更新模組包', rollback: '換回上一版', delete: '刪除', undelete: '還原', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };

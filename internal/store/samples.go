@@ -9,7 +9,7 @@ import (
 )
 
 // Taipei 用固定時差，主機上沒有時區資料也對。
-var Taipei = time.FixedZone("CST", 8*3600)
+var Taipei = spec.Taipei
 
 const (
 	slot     = 5 * 60 // 每 5 分鐘一格

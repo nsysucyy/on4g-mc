@@ -67,26 +67,27 @@ func (s *Web) apply(w http.ResponseWriter, r *http.Request, m me) {
 // view 是畫面要的一台伺服器。
 type view struct {
 	spec.Server
-	Address    string       `json:"address"`
-	State      string       `json:"state"`
-	Reason     string       `json:"reason"`
-	LastLines  []string     `json:"last_lines"`
-	MemUsedMB  int          `json:"mem_used_mb"`
-	CPUPercent float64      `json:"cpu_percent"`
-	StartedAt  int64        `json:"started_at"`
-	SleepAt    int64        `json:"sleep_at"`
-	ReadyAt    int64        `json:"ready_at"`
-	Clock      int          `json:"clock"`
-	ClockAt    int64        `json:"clock_at"`
-	ClockRuns  bool         `json:"clock_runs"`
-	Bundle     *spec.Bundle `json:"bundle"`
-	Backups    spec.Backups `json:"backups"`
-	Release    spec.Release `json:"release"`
-	Dropped    []string     `json:"dropped"`
-	Short      []string     `json:"short"`
-	Broken     []string     `json:"broken"`
-	Added      []string     `json:"added"`
-	Fetched    []string     `json:"fetched"`
+	Address    string           `json:"address"`
+	State      string           `json:"state"`
+	Reason     string           `json:"reason"`
+	LastLines  []string         `json:"last_lines"`
+	MemUsedMB  int              `json:"mem_used_mb"`
+	CPUPercent float64          `json:"cpu_percent"`
+	StartedAt  int64            `json:"started_at"`
+	SleepAt    int64            `json:"sleep_at"`
+	ReadyAt    int64            `json:"ready_at"`
+	Clock      int              `json:"clock"`
+	ClockAt    int64            `json:"clock_at"`
+	ClockRuns  bool             `json:"clock_runs"`
+	Bundle     *spec.Bundle     `json:"bundle"`
+	Backups    spec.Backups     `json:"backups"`
+	Tasks      []spec.TaskState `json:"tasks"`
+	Release    spec.Release     `json:"release"`
+	Dropped    []string         `json:"dropped"`
+	Short      []string         `json:"short"`
+	Broken     []string         `json:"broken"`
+	Added      []string         `json:"added"`
+	Fetched    []string         `json:"fetched"`
 }
 
 // views 把名單和主機上的實際狀態合起來。連不到主機時名單照樣給，狀態是 unknown。
@@ -107,7 +108,7 @@ func (s *Web) views(ctx context.Context, list []spec.Server) (out []view, notice
 		v := view{Server: sv, Address: sv.Name + routes.Domain, State: "unknown", LastLines: []string{}}
 		if x, ok := st[sv.ID]; ok {
 			v.State, v.Reason, v.LastLines = shown(x), x.Reason, x.LastLines
-			v.MemUsedMB, v.CPUPercent, v.StartedAt, v.Bundle, v.Backups = x.MemUsedMB, x.CPUPercent, x.StartedAt, x.Bundle, x.Backups
+			v.MemUsedMB, v.CPUPercent, v.StartedAt, v.Bundle, v.Backups, v.Tasks = x.MemUsedMB, x.CPUPercent, x.StartedAt, x.Bundle, x.Backups, x.Tasks
 			v.Dropped, v.Short, v.Broken, v.Added, v.Fetched = x.Dropped, x.Short, x.Broken, x.Added, x.Fetched
 			v.Release = x.Release
 			v.SleepAt, v.ReadyAt, v.Clock, v.ClockAt, v.ClockRuns = x.SleepAt, x.ReadyAt, x.Clock, x.ClockAt, x.ClockRuns

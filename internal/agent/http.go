@@ -138,6 +138,14 @@ func Handler(a *Agent) http.Handler {
 		}
 		reply(w, map[string]bool{"live": live}, err)
 	})
+	each("POST /v1/servers/{id}/tasks", func(w http.ResponseWriter, r *http.Request, id string) {
+		var in struct{ Tasks []spec.Task }
+		err := decode(r, &in)
+		if err == nil {
+			err = a.SetTasks(id, in.Tasks)
+		}
+		reply(w, ok, err)
+	})
 	each("GET /v1/servers/{id}/play", func(w http.ResponseWriter, r *http.Request, id string) {
 		now, err := a.Play(id)
 		reply(w, now, err)

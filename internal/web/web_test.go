@@ -154,6 +154,11 @@ func (f *fakeAPI) SetPlay(ctx context.Context, id string, to spec.Play) (bool, b
 	return to.Max == 0, to.Max != 0, f.do(ctx, "setplay "+string(b), id)
 }
 
+func (f *fakeAPI) SetTasks(ctx context.Context, id string, l []spec.Task) error {
+	b, _ := json.Marshal(l)
+	return f.do(ctx, "tasks "+string(b), id)
+}
+
 type fakeSSO map[string]sso.Who
 
 func (f fakeSSO) Lookup(_ context.Context, tok string) sso.Who { return f[tok] }
@@ -1182,6 +1187,48 @@ func TestResize(t *testing.T) {
 	log := fmt.Sprint(s.ok("boss", "GET", "/api/admin/overview", "")["audit"])
 	if !strings.Contains(log, "resize") || !strings.Contains(log, "4 → 10 GB") {
 		t.Error("要留紀錄：", log)
+	}
+}
+
+func TestTasks(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.approve("bob")
+	id := s.create("amy", "one")
+	path := "/api/servers/" + id + "/tasks"
+	s.ok("amy", "POST", path, `{"tasks":[{"at":300,"days":127,"do":"restart"},{"at":720,"days":65,"do":"say","text":"吃飯"}]}`)
+	s.api.mu.Lock()
+	calls := fmt.Sprint(s.api.calls)
+	s.api.mu.Unlock()
+	if !strings.Contains(calls, `tasks [{"at":300,"days":127,"do":"restart"},{"at":720,"days":65,"do":"say","text":"吃飯"}]`) {
+		t.Error(calls)
+	}
+	for _, in := range []string{`{}`, `x`, `{"tasks":[{"at":300,"days":127,"do":"stop"}]}`, `{"tasks":[{"at":300,"days":0,"do":"restart"}]}`, `{"tasks":[{"at":1,"days":1,"do":"say","text":"a\nop x"}]}`} {
+		if c, _ := s.call("amy", "POST", path, in); c != 400 {
+			t.Error(in, c)
+		}
+	}
+	if c, _ := s.call("bob", "POST", path, `{"tasks":[]}`); c != 404 {
+		t.Error("別人的不能改：", c)
+	}
+	s.ok("boss", "POST", path, `{"tasks":[]}`)
+	st := s.api.st[id]
+	st.Tasks = []spec.TaskState{{Task: spec.Task{At: 5, Days: 1, Do: "command", Text: "秘密指令"}}}
+	s.api.st[id] = st
+	if m := s.ok("amy", "GET", "/api/servers/"+id, ""); !strings.Contains(fmt.Sprint(m["tasks"]), "秘密指令") {
+		t.Error("自己要看得到", m["tasks"])
+	}
+	s.ok("amy", "POST", "/api/servers/"+id+"/public", `{"public":true}`)
+	if c, m := s.call("", "GET", "/api/status/one", ""); c != 200 || strings.Contains(fmt.Sprint(m), "秘密指令") {
+		t.Error("公開狀態頁不能有排程", c, m)
+	}
+	s.ok("boss", "POST", "/api/admin/users/amy/suspend", `{"reason":"x"}`)
+	if c, _ := s.call("amy", "POST", path, `{"tasks":[]}`); c != 403 {
+		t.Error("停權的不能改：", c)
+	}
+	log := fmt.Sprint(s.ok("boss", "GET", "/api/admin/overview", "")["audit"])
+	if !strings.Contains(log, "05:00 重開、12:00 廣播 吃飯") || !strings.Contains(log, "全部拿掉") {
+		t.Error(log)
 	}
 }
 

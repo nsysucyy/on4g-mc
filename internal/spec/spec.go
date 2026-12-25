@@ -65,34 +65,35 @@ type Fetch struct {
 }
 
 type Status struct {
-	ID         string   `json:"id"`
-	State      string   `json:"state"`
-	Reason     string   `json:"reason"`
-	LastLines  []string `json:"last_lines"`
-	MemUsedMB  int      `json:"mem_used_mb"`
-	CPUPercent float64  `json:"cpu_percent"`
-	StartedAt  int64    `json:"started_at"`
-	Online     int      `json:"online"`
-	MaxPlayers int      `json:"max_players"` // 0 是還沒問到
-	NetRx      int64    `json:"net_rx"`      // 這次開機以來收進的位元組
-	NetTx      int64    `json:"net_tx"`
-	Check      string   `json:"check"` // 上次每 5 分鐘的連線測試：ok、fail；空的是沒有測
-	CheckMS    int      `json:"check_ms"`
-	CheckedAt  int64    `json:"checked_at"`
-	Asleep     bool     `json:"asleep"`   // 太久沒人玩，自動關機的
-	SleepAt    int64    `json:"sleep_at"` // 一直沒人的話，什麼時候休眠；0 是不會
-	ReadyAt    int64    `json:"ready_at"` // 正在開機，估計什麼時候好
-	Clock      int      `json:"clock"`    // 遊戲裡的時間（0–23999，0 是早上六點），在 ClockAt 問到的
-	ClockAt    int64    `json:"clock_at"` // 0 是不知道
-	ClockRuns  bool     `json:"clock_runs"`
-	Bundle     *Bundle  `json:"bundle"` // 打包下載；沒打包過是 null
-	Backups    Backups  `json:"backups"`
-	Release    Release  `json:"release"`
-	Dropped    []string `json:"dropped"` // 自動拿掉的模組，在伺服器上開不起來
-	Short      []string `json:"short"`   // 自動拿掉的模組，少了它需要的別的模組
-	Broken     []string `json:"broken"`  // 自動拿掉的模組，自己出錯
-	Added      []string `json:"added"`   // 自動補回來的
-	Fetched    []string `json:"fetched"` // CurseForge 不給自動下載，改從 Modrinth 補的
+	ID         string      `json:"id"`
+	State      string      `json:"state"`
+	Reason     string      `json:"reason"`
+	LastLines  []string    `json:"last_lines"`
+	MemUsedMB  int         `json:"mem_used_mb"`
+	CPUPercent float64     `json:"cpu_percent"`
+	StartedAt  int64       `json:"started_at"`
+	Online     int         `json:"online"`
+	MaxPlayers int         `json:"max_players"` // 0 是還沒問到
+	NetRx      int64       `json:"net_rx"`      // 這次開機以來收進的位元組
+	NetTx      int64       `json:"net_tx"`
+	Check      string      `json:"check"` // 上次每 5 分鐘的連線測試：ok、fail；空的是沒有測
+	CheckMS    int         `json:"check_ms"`
+	CheckedAt  int64       `json:"checked_at"`
+	Asleep     bool        `json:"asleep"`   // 太久沒人玩，自動關機的
+	SleepAt    int64       `json:"sleep_at"` // 一直沒人的話，什麼時候休眠；0 是不會
+	ReadyAt    int64       `json:"ready_at"` // 正在開機，估計什麼時候好
+	Clock      int         `json:"clock"`    // 遊戲裡的時間（0–23999，0 是早上六點），在 ClockAt 問到的
+	ClockAt    int64       `json:"clock_at"` // 0 是不知道
+	ClockRuns  bool        `json:"clock_runs"`
+	Bundle     *Bundle     `json:"bundle"` // 打包下載；沒打包過是 null
+	Backups    Backups     `json:"backups"`
+	Tasks      []TaskState `json:"tasks"` // 排程
+	Release    Release     `json:"release"`
+	Dropped    []string    `json:"dropped"` // 自動拿掉的模組，在伺服器上開不起來
+	Short      []string    `json:"short"`   // 自動拿掉的模組，少了它需要的別的模組
+	Broken     []string    `json:"broken"`  // 自動拿掉的模組，自己出錯
+	Added      []string    `json:"added"`   // 自動補回來的
+	Fetched    []string    `json:"fetched"` // CurseForge 不給自動下載，改從 Modrinth 補的
 }
 
 // File 是資料夾裡的一個東西。
