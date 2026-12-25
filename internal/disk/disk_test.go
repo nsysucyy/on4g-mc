@@ -3,9 +3,12 @@ package disk
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -206,5 +209,34 @@ func TestTrashTwice(t *testing.T) {
 	}
 	if err := d.Trash("ffffffffffff"); err != nil {
 		t.Error("從來沒建成的也算刪好：", err)
+	}
+}
+
+// 主機剛重開時，好幾件事會同時要用同一顆硬碟，只能掛一次；疊兩層的話刪除時卸不乾淨。
+func TestMountOnce(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("要 root 才能掛載")
+	}
+	var n atomic.Int32
+	d := New(t.TempDir(), 0, func(name string, args ...string) error {
+		n.Add(1)
+		time.Sleep(10 * time.Millisecond)
+		return exec.Command("mount", "-t", "tmpfs", "tmpfs", args[len(args)-1]).Run()
+	})
+	t.Cleanup(func() {
+		for mounted(d.dir(id)) && exec.Command("umount", d.dir(id)).Run() == nil {
+		}
+	})
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() {
+			if _, err := d.Mount(id); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n.Load() != 1 {
+		t.Error("掛了幾次：", n.Load())
 	}
 }

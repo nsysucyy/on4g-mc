@@ -67,7 +67,12 @@ func (s *Web) knock(ctx context.Context, host string) (sv spec.Server, v spec.St
 	if err != nil {
 		return sv, v, false
 	}
-	return sv, s.current(ctx, sv), true
+	v = s.current(ctx, sv)
+	if v.State == "running" || v.State == "stopping" { // 開著的不會連到這裡，剛休眠或剛開好才會：馬上再問一次
+		s.refresh(ctx, 0)
+		v = s.current(ctx, sv)
+	}
+	return sv, v, true
 }
 
 func wait(v spec.Status, ok bool, then string) string {

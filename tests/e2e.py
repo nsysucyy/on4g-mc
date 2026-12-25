@@ -283,6 +283,9 @@ def plan():
     now = int(time.time() // 60 + 8 * 60) % 1440  # 台灣時間的第幾分鐘
     mark = (time.time() // 60 + 1) * 60  # 廣播的時間，再一分鐘是重開
     was = {n: began(n) for n in ids}
+    for name, kind, *_ in SERVERS:
+        l = api("amy", f"/api/servers/{ids[name]}")[1]["tasks"] if name in ids else None
+        check(l is None or [(x["at"], x["do"]) for x in l] == ([] if kind == "vanilla" else [(300, "restart")]), f"{name} 一開始的排程 {l}")
     for n in ids:
         l = [{"at": (now + 1) % 1440, "days": 127, "do": "say", "text": "hello 大家"}, {"at": (now + 1) % 1440, "days": 127, "do": "command", "text": "/time set 6000"}]
         if n != "newest":

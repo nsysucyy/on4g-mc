@@ -282,6 +282,7 @@ func (a *Agent) reserve(sv spec.Server) (*record, error) {
 		return nil, err
 	}
 	r := &record{Server: sv, IP: ip, Drop: true, NextBackup: nextBackup(a.now()).Unix()}
+	r.Tasks = fresh(sv.FirstTasks(), a.now())
 	a.recs[sv.ID] = r
 	if err := a.save(); err != nil {
 		delete(a.recs, sv.ID)

@@ -1545,6 +1545,15 @@ func TestDoor(t *testing.T) {
 	if got := join("Amy_1"); strings.Contains(got, "祕密") || !strings.Contains(got, "主人") {
 		t.Error(got)
 	}
+	// 剛量完就休眠：連得到門口就代表不是開著的，要再問一次，不能拿 3 秒前的話回人家
+	for _, was := range []string{"running", "stopping"} {
+		set(spec.Status{State: was})
+		s.h.current(t.Context(), spec.Server{ID: id, Owner: "amy"})
+		s.api.mu.Lock()
+		s.api.st[id] = nap
+		s.api.mu.Unlock()
+		want(look(), "休眠中")
+	}
 	set(spec.Status{State: "stopped"}) // 主人自己關的
 	want(join("Amy_1"), "主人")
 	if started() != base+2 {

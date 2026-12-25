@@ -334,6 +334,7 @@ async function newPage() {
     h('datalist', { id: 'versions' }, ['1.21.1', '1.20.1', '1.19.2', '1.18.2', '1.16.5', '1.12.2'].map(v => h('option', { value: v }))), verHint);
   const memHint = h('p', { class: 'hint' });
   const send = h('button', {}, '開伺服器');
+  const dawn = h('p', { class: 'hint' }, '模組伺服器開久了會變慢，所以會先幫你排好每天清晨 5 點重開。開好後可以在「排程」拿掉，或換成別的時間。');
   let shown, free = Infinity, picked = false, typing, looking, pasted, info, size; // info：這個模組包叫什麼、能裝哪些版本；size：建議多大
   // find 查貼上來的模組包，查得到就把遊戲版本和記憶體填好
   function find() {
@@ -368,7 +369,7 @@ async function newPage() {
     }).catch(failed);
   }
   function sync() {
-    packBox.hidden = vanilla();
+    packBox.hidden = dawn.hidden = vanilla();
     const known = !vanilla() && info?.versions.length || 0; // 只有一個版本就不用選，名字旁邊會寫
     verBox.hidden = known === 1; many.hidden = known < 2; version.hidden = known > 1;
     verLabel.htmlFor = known > 1 ? 'many' : 'version';
@@ -396,7 +397,7 @@ async function newPage() {
     full,
     h('div', { class: 'agree' }, open, h('label', { for: 'public' }, '公開狀態頁，朋友不用登入就能看有沒有開、幾個人在玩')),
     h('div', { class: 'agree' }, eula, h('label', { for: 'eula' }, '我同意 ', h('a', { href: 'https://www.minecraft.net/eula', target: '_blank', rel: 'noopener' }, 'Minecraft EULA'))),
-    err, h('div', {}, send)]);
+    dawn, err, h('div', {}, send)]);
   form.addEventListener('submit', async e => {
     e.preventDefault();
     err.hidden = true;

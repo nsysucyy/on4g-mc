@@ -21,6 +21,13 @@ const (
 	lateRestart = 30 * time.Minute // 重開可能要等備份做完
 )
 
+func fresh(l []spec.Task, now time.Time) (out []planned) {
+	for _, t := range l {
+		out = append(out, planned{TaskState: spec.TaskState{Task: t, Next: t.Next(now).Unix()}})
+	}
+	return
+}
+
 // SetTasks 換掉整份排程。沒動到的留著上次的結果。
 func (a *Agent) SetTasks(id string, l []spec.Task) error {
 	if err := spec.ValidateTasks(l); err != nil {
@@ -37,7 +44,7 @@ func (a *Agent) SetTasks(id string, l []spec.Task) error {
 		if i := slices.IndexFunc(old, func(p planned) bool { return p.Task == t }); i >= 0 {
 			now = append(now, old[i])
 		} else {
-			now = append(now, planned{TaskState: spec.TaskState{Task: t, Next: t.Next(a.now()).Unix()}})
+			now = append(now, fresh([]spec.Task{t}, a.now())...)
 		}
 	}
 	r.Tasks = now

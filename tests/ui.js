@@ -174,6 +174,9 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     // 排程
     await p.getByRole('tab', { name: '排程' }).click();
     const plan = p.locator('.plans'), addPlan = p.getByRole('button', { name: '加入排程' });
+    await plan.getByText('每天 05:00').waitFor();
+    check(await plan.locator('li').count() === 1 && /重開/.test(await plan.innerText()), size + '｜模組伺服器先排好清晨重開');
+    await p.getByRole('button', { name: '拿掉 每天 05:00 的重開' }).click();
     await plan.getByText('還沒有排程').waitFor();
     check(await p.locator('#t-text').isHidden() && await p.locator('#t-at').inputValue() === '05:00', size + '｜預設是每天清晨重開');
     await addPlan.click();

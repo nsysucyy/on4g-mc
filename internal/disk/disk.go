@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,13 +25,14 @@ var (
 )
 
 type Disk struct {
-	root    string
-	reserve int
-	run     func(name string, args ...string) error
+	mounting sync.Mutex // 看有沒有掛和動手掛要一氣呵成
+	root     string
+	reserve  int
+	run      func(name string, args ...string) error
 }
 
 func New(root string, reserveGB int, run func(name string, args ...string) error) *Disk {
-	return &Disk{root, reserveGB, run}
+	return &Disk{root: root, reserve: reserveGB, run: run}
 }
 
 func (d *Disk) img(id string) string { return filepath.Join(d.root, "img", id+".img") }
@@ -86,6 +88,8 @@ func (d *Disk) Mount(id string) (string, error) {
 	if !spec.ValidID(id) {
 		return "", errID
 	}
+	d.mounting.Lock()
+	defer d.mounting.Unlock()
 	if mounted(d.dir(id)) {
 		return d.dir(id), nil
 	}

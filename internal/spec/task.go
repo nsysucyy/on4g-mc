@@ -29,6 +29,15 @@ type TaskState struct {
 
 const maxTasks = 10
 
+// FirstTasks 是新開的伺服器先加好的排程。模組伺服器開久了會變慢，每天清晨 5 點重開；
+// 自動備份在 4:20，通常已經做完。
+func (s Server) FirstTasks() []Task {
+	if s.Kind == Vanilla {
+		return nil
+	}
+	return []Task{{At: 5 * 60, Days: 127, Do: "restart"}}
+}
+
 func ValidateTasks(l []Task) error {
 	if len(l) > maxTasks {
 		return Say("一台最多 %d 個排程", maxTasks)

@@ -242,3 +242,32 @@ func TestTaskHung(t *testing.T) {
 		t.Errorf("%+v %+v %q", i, l, w.d.lines)
 	}
 }
+
+// 模組伺服器開久了會變慢，新開的先加好每天清晨重開；原版不用。
+func TestDefaultTask(t *testing.T) {
+	w := setup(t)
+	w.a.now = func() time.Time { return time.Date(2026, 12, 25, 6, 0, 0, 0, spec.Taipei) }
+	for id, kind := range map[string]spec.Kind{"a": spec.Vanilla, "b": spec.Modrinth} {
+		s := sv(id, "amy-"+id, 2048)
+		s.Kind, s.Pack = kind, ""
+		if kind == spec.Modrinth {
+			s.Pack = "https://modrinth.com/modpack/x"
+		}
+		must(t, w.a.Create(ctx, s))
+		l := w.tasks(t, s.ID)
+		if kind == spec.Vanilla {
+			if len(l) != 0 {
+				t.Errorf("原版不用：%+v", l)
+			}
+			continue
+		}
+		if len(l) != 1 || l[0].Task != (spec.Task{At: 300, Days: 127, Do: "restart"}) || l[0].Next != stamp(26, 5, 0) {
+			t.Fatalf("%+v", l)
+		}
+		must(t, w.a.SetTasks(s.ID, nil))
+		w.open(t)
+		if len(w.tasks(t, s.ID)) != 0 {
+			t.Error("拿掉了就不能自己跑回來")
+		}
+	}
+}

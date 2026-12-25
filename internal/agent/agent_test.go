@@ -150,6 +150,8 @@ func (f *fakeDisk) Create(id string, _ int) (string, error) {
 	return "/data/" + id, nil
 }
 func (f *fakeDisk) Mount(id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.noMount {
 		return "", errors.New("掛不起來")
 	}

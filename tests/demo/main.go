@@ -68,6 +68,9 @@ func (f *fake) Create(_ context.Context, sv spec.Server) error {
 	defer f.mu.Unlock()
 	b := &box{sv: sv, state: "stopped"}
 	b.backups.List, b.tasks = []spec.Backup{}, []spec.TaskState{}
+	for _, t := range sv.FirstTasks() {
+		b.tasks = append(b.tasks, spec.TaskState{Task: t, Next: t.Next(time.Now()).Unix()})
+	}
 	f.m[sv.ID] = b
 	switch sv.Kind { // 裝好的是舊的那一版
 	case spec.Modrinth:
