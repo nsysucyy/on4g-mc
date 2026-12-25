@@ -144,6 +144,14 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     check(await p.locator('#mem').inputValue() === '8192', size + '｜換版本，建議的記憶體跟著變');
     await p.getByLabel('一起玩的人').fill('Amy_1, Bob');
     await p.locator('#mem').fill('4096');
+    // 難度和模式：模組包預設照它自己的；原版沒有這個選項
+    const level = p.getByRole('group', { name: '難度' }), style = p.getByRole('group', { name: '遊戲模式' }), own = level.getByLabel('照模組包的');
+    check(await own.isChecked() && await style.getByLabel('照模組包的').isChecked(), size + '｜模組包的難度和模式預設不動');
+    await p.getByLabel('原版').check();
+    check(await own.isHidden() && await level.getByLabel('簡單').isChecked() && await style.getByLabel('生存').isChecked(), size + '｜原版預設簡單、生存');
+    await level.getByLabel('普通').check();
+    await p.getByLabel('貼模組包連結').check();
+    check(await level.getByLabel('普通').isChecked() && await style.getByLabel('照模組包的').isChecked(), size + '｜換來換去，選過的還在');
     await p.getByRole('button', { name: '開伺服器' }).click();
     check(/EULA/.test(await p.getByRole('alert').innerText()), size + '｜沒勾 EULA 會提醒');
     await p.getByLabel(/EULA/).check();
@@ -218,7 +226,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await look(p, '7 設定');
     // 遊戲設定：難度和模式馬上生效，人數要重開
     const playBox = p.locator('form', { has: p.getByRole('heading', { name: '遊戲設定' }) }), savePlay = playBox.locator('button');
-    check(await savePlay.isDisabled() && await playBox.getByLabel('簡單').isChecked() && await playBox.getByLabel('生存').isChecked() && await p.locator('#p-max').inputValue() === '20', size + '｜遊戲設定先帶出現在的樣子，沒動就不能按');
+    check(await savePlay.isDisabled() && await playBox.getByLabel('普通').isChecked() && await playBox.getByLabel('生存').isChecked() && await p.locator('#p-max').inputValue() === '20', size + '｜開服時選的難度有用上；沒動就不能按');
     await playBox.getByLabel('困難').check();
     await playBox.getByLabel('創造').check();
     check(await savePlay.innerText() === '儲存設定' && /不用重開/.test(await playBox.innerText()), size + '｜難度和模式不用重開');

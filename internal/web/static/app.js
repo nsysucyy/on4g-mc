@@ -335,6 +335,12 @@ async function newPage() {
   const memHint = h('p', { class: 'hint' });
   const send = h('button', {}, '開伺服器');
   const dawn = h('p', { class: 'hint' }, '模組伺服器開久了會變慢，所以會先幫你排好每天清晨 5 點重開。開好後可以在「排程」拿掉，或換成別的時間。');
+  // 沒選過的：模組包照它自己的，原版就是遊戲的預設。這兩種都不用送出去
+  const chosen = {}, usual = { difficulty: 'easy', gamemode: 'survival' };
+  const level = radios('difficulty', '難度', { '': '照模組包的', ...DIFFICULTY }, '', e => { chosen.difficulty = e.target.value; });
+  const style = radios('gamemode', '遊戲模式', { '': '照模組包的', ...MODE }, '', e => { chosen.gamemode = e.target.value; }, false, '開好以後，隨時能在「設定」改難度和模式。');
+  const usually = k => vanilla() ? usual[k] : '', want = k => chosen[k] || usually(k);
+  const play = () => Object.fromEntries([['difficulty', 'difficulty'], ['mode', 'gamemode']].filter(([, k]) => want(k) !== usually(k)).map(([to, k]) => [to, want(k)]));
   let shown, free = Infinity, picked = false, typing, looking, pasted, info, size; // info：這個模組包叫什麼、能裝哪些版本；size：建議多大
   // find 查貼上來的模組包，查得到就把遊戲版本和記憶體填好
   function find() {
@@ -370,6 +376,7 @@ async function newPage() {
   }
   function sync() {
     packBox.hidden = dawn.hidden = vanilla();
+    for (const k in usual) for (const x of form.elements[k] || []) { x.checked = x.value === want(k); if (!x.value) x.parentNode.hidden = vanilla(); }
     const known = !vanilla() && info?.versions.length || 0; // 只有一個版本就不用選，名字旁邊會寫
     verBox.hidden = known === 1; many.hidden = known < 2; version.hidden = known > 1;
     verLabel.htmlFor = known > 1 ? 'many' : 'version';
@@ -391,6 +398,7 @@ async function newPage() {
     verBox,
     h('div', { class: 'field' }, h('label', { for: 'name' }, '名字'), name, addr),
     ...accessBox,
+    level, style,
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'mem' }, '記憶體'), out.mem), mem, memHint),
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'cpu' }, 'CPU'), out.cpu), cpu),
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'disk' }, '硬碟'), out.disk), disk, h('p', { class: 'hint' }, '原版 5 GB 就夠，模組包 10 GB 比較放心。')),
@@ -407,7 +415,7 @@ async function newPage() {
       const p = parse(pack.value), url = p?.url || pack.value.trim();
       const r = await api('/servers', { name: name.value.trim(), version: version.value.trim(),
         kind: vanilla() ? 'vanilla' : p?.kind || 'modrinth', pack: vanilla() ? '' : url,
-        ...access(), mem_mb: +mem.value, cpu: +cpu.value, disk_gb: +disk.value, public: open.checked, eula: eula.checked });
+        ...access(), play: play(), mem_mb: +mem.value, cpu: +cpu.value, disk_gb: +disk.value, public: open.checked, eula: eula.checked });
       if (r.notice) toast(r.notice);
       location.hash = '#/s/' + r.id;
     } catch (x) { err.textContent = x.message; err.hidden = false; send.disabled = false; }
@@ -418,6 +426,9 @@ async function newPage() {
 }
 
 const DIFFICULTY = { peaceful: '和平', easy: '簡單', normal: '普通', hard: '困難' }, MODE = { survival: '生存', creative: '創造', adventure: '冒險' };
+// radios 是一排單選，開服頁和設定頁共用；四個以上在手機排成兩欄
+const radios = (name, title, opts, value, change, off, hint) => h('fieldset', { disabled: !!off }, h('legend', {}, title), h('div', { class: Object.keys(opts).length > 3 ? 'pick even' : 'pick' },
+  Object.entries(opts).map(([k, text]) => h('label', {}, h('input', { type: 'radio', name, value: k, checked: k === value, onchange: change }), text))), hint && h('p', { class: 'hint' }, hint));
 const KIND = { vanilla: '原版', forge: 'Forge', neoforge: 'NeoForge', fabric: 'Fabric', modrinth: 'Modrinth 模組包', curseforge: 'CurseForge 模組包' };
 
 function serverPage(id) {
@@ -510,8 +521,7 @@ function serverPage(id) {
     if (mine === token && !touched) setPlay(JSON.stringify(game), () => playForm(game));
   }
   function playForm(g) {
-    const pick = (name, title, opts, value, off, hint) => h('fieldset', { disabled: off }, h('legend', {}, title), h('div', { class: Object.keys(opts).length > 3 ? 'pick even' : 'pick' },
-      Object.entries(opts).map(([k, text]) => h('label', {}, h('input', { type: 'radio', name, value: k, checked: k === value, onchange: () => playNote(last) }), text))), hint && h('p', { class: 'hint' }, hint));
+    const pick = (name, title, opts, value, off, hint) => radios(name, title, opts, value, () => playNote(last), off, hint);
     const max = slide('p-max', '最多幾個人同時在線', 1, Math.max(50, g.max), 1, g.max, n => n + ' 人');
     max.input.addEventListener('input', () => playNote(last));
     const err = h('p', { class: 'alert', role: 'alert', hidden: true });

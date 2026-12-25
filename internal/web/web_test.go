@@ -27,6 +27,7 @@ import (
 const origin = "https://mc.onlte.com"
 
 type fakeAPI struct {
+	play  spec.Play // 最後建的那台開服時選的
 	mu    sync.Mutex
 	st    map[string]spec.Status
 	calls []string
@@ -57,6 +58,9 @@ func (f *fakeAPI) Create(ctx context.Context, sv spec.Server) error {
 	err := f.do(ctx, "create", sv.ID)
 	if err == nil {
 		f.set(sv.ID, "stopped")
+		f.mu.Lock()
+		f.play = sv.Play
+		f.mu.Unlock()
 	}
 	return err
 }
@@ -146,7 +150,10 @@ func (f *fakeAPI) Resize(ctx context.Context, id string, to spec.Size) (bool, er
 
 func (f *fakeAPI) Play(ctx context.Context, id string) (spec.PlayNow, error) {
 	on := true
-	return spec.PlayNow{Play: spec.Play{Difficulty: "easy", Mode: "survival", PVP: &on, Max: 20}}, f.do(ctx, "play", id)
+	f.mu.Lock()
+	p := f.play
+	f.mu.Unlock()
+	return spec.PlayNow{Play: spec.Play{Difficulty: "easy", Mode: "survival", PVP: &on, Max: 20}.With(p)}, f.do(ctx, "play", id)
 }
 
 func (f *fakeAPI) SetPlay(ctx context.Context, id string, to spec.Play) (bool, bool, error) {
@@ -309,6 +316,24 @@ func TestCreate(t *testing.T) {
 	}
 	if u := s.ok("amy", "GET", "/api/me", "")["used"].(map[string]any); u["mem_mb"] != 4096.0 {
 		t.Error(u)
+	}
+}
+
+func TestCreatePlay(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	with := func(name, play string) string { return strings.Replace(body(name), "{", `{"play":`+play+`,`, 1) }
+	id := s.ok("amy", "POST", "/api/servers", with("one", `{"difficulty":"hard","mode":"creative"}`))["id"].(string)
+	if m := s.ok("amy", "GET", "/api/servers/"+id+"/play", ""); m["difficulty"] != "hard" || m["mode"] != "creative" || m["max"] != 20.0 {
+		t.Error("開服時選的要送到主機：", m)
+	}
+	for _, in := range []string{`{"difficulty":"insane"}`, `{"mode":"spectator"}`, `{"difficulty":"hard\nop x"}`, `{"seed":"1"}`} {
+		if c, _ := s.call("amy", "POST", "/api/servers", with("two", in)); c != 400 {
+			t.Error(in, c)
+		}
+	}
+	if n := len(s.ok("amy", "GET", "/api/servers", "")["servers"].([]any)); n != 1 {
+		t.Error("不合的不能留下東西：", n)
 	}
 }
 

@@ -121,7 +121,7 @@ select { appearance: none; font: inherit; width: 100%; min-height: 46px; padding
 .found { display: grid; padding: 12px 14px; background: var(--stone); color: var(--on-stone); border-radius: 3px; } .found b { overflow-wrap: anywhere; } .found span { color: var(--on-stone-dim); } .found + .alert { margin-top: 8px; } .found .row { margin-top: 10px; gap: 10px 18px; } .hero .found { background: var(--stone-2); } .hero .found span { color: var(--on-stone); } .hero .found .quiet { background: var(--stone); }
 input[type=range] { width: 100%; height: 44px; accent-color: var(--lapis); }
 input[type=checkbox], input[type=radio] { width: 22px; height: 22px; accent-color: var(--lapis); flex: none; margin: 0; }
-@media (max-width: 520px) { .pick.even { display: grid; grid-template-columns: 1fr 1fr; } }
+@media (max-width: 520px) { .pick.even { display: grid; grid-template-columns: 1fr 1fr; } .pick.even label:first-child:nth-last-child(odd) { grid-column: 1 / -1; } }
 fieldset:disabled .pick { opacity: .6; }
 fieldset { border: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
 .pick { display: flex; flex-wrap: wrap; gap: 8px; }

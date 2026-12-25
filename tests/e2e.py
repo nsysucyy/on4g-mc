@@ -233,6 +233,9 @@ def whitelist():
         check("white-list=true" in prop(n) and "jeb_" in listed(n) and "Notch" not in listed(n), f"{n} 重開後名單是新的 {prop(n)} {listed(n)}")
 
 
+FIRST = {"old": {"difficulty": "normal"}, "mid": {"difficulty": "normal", "mode": "adventure"}}  # 開服時就選好的
+
+
 def game():
     """遊戲設定：難度和模式馬上生效；人數和舊版的互打要重開；重開後都還在"""
     def path(n): return f"/api/servers/{ids[n]}/play"
@@ -250,7 +253,12 @@ def game():
             time.sleep(2)
     for n in ids:
         c, r = api("amy", path(n))
-        check(c == 200 and (r["difficulty"], r["mode"], r["pvp"], r["max"]) == ("easy", "survival", True, 20), f"{n} 現在的遊戲設定 {r}")
+        check(c == 200 and (r["difficulty"], r["mode"], r["pvp"], r["max"]) == (FIRST.get(n, {}).get("difficulty", "easy"), FIRST.get(n, {}).get("mode", "survival"), True, 20), f"{n} 現在的遊戲設定 {r}")
+        if n != "old":  # 1.12.2 沒有查難度的指令，看設定檔
+            check(("Normal" if n in FIRST else "Easy") in say(n, "difficulty"), f"{n} 開服時選的難度，遊戲裡也是 {say(n, 'difficulty')}")
+        f = subprocess.run(["docker", "exec", "mc-" + ids[n], "cat", "/data/server.properties"], capture_output=True, text=True).stdout.splitlines()
+        want = {"old": ["difficulty=2", "gamemode=0"], "mid": ["difficulty=normal", "gamemode=adventure", "force-gamemode=true"]}.get(n, ["difficulty=easy", "gamemode=survival"])
+        check(all(x in f for x in want), f"{n} 第一次開機的設定檔 {want}")
         c, r = api("amy", path(n), {"difficulty": "hard", "mode": "creative"})
         check(c == 200 and r == {"live": True, "restarted": False}, f"{n} 難度和模式馬上生效 {r}")
         if n != "old":  # 1.12.2 沒有查難度的指令
@@ -326,7 +334,7 @@ try:
     check(api("amy", "/api/apply", {"want": "測試", "people": 3, "ask": {"mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "申請")
     check(api("boss", "/api/admin/users/amy/approve", {"quota": {"mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "核准")
     for name, kind, version, pack in SERVERS:
-        c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": pack, "mem_mb": MEM.get(name, 3072), "disk_gb": 5, "cpu": 2 if name == "curse" else 1, "players": ["Notch"], "public": True, "eula": True})
+        c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": pack, "mem_mb": MEM.get(name, 3072), "disk_gb": 5, "cpu": 2 if name == "curse" else 1, "players": ["Notch"], "public": True, "eula": True, "play": FIRST.get(name, {})})
         check(c == 200 and not r["notice"], f"建立 {name} {r}")
         ids[name] = r.get("id")
     left = set(ids)
