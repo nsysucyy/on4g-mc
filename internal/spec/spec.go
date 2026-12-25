@@ -53,6 +53,7 @@ type Server struct {
 	Removed []string          `json:"removed,omitempty"` // 從模組包拿掉的檔案，安裝程式不要補回來；只有 mcagent 在用
 	Skip    map[string]string `json:"skip,omitempty"`    // 同上，檔案在 CurseForge 上的名字；它的安裝程式不看檔名
 	Need    []string          `json:"need,omitempty"`    // 安裝程式漏裝、伺服器也需要的模組 id；只有 mcagent 在用
+	Seed    string            `json:"seed,omitempty"`    // 開服時填的地圖種子，已經換成數字；只有 mcagent 在用
 	Play    Play              `json:"play,omitzero"`     // 主人在網頁上改過的遊戲設定；只有 mcagent 在用
 	Fetch   []Fetch           `json:"fetch,omitempty"`   // CurseForge 不給自動下載，要從 Modrinth 補的檔案；只有 mcagent 在用
 }
@@ -236,6 +237,9 @@ func (s Server) Validate() error {
 			return Say("Minecraft ID 是 3 到 16 個英文、數字或底線")
 		}
 	}
+	if s.Seed != "" && !seedRe.MatchString(s.Seed) {
+		return Say("地圖種子不正確")
+	}
 	return s.Play.Validate()
 }
 
@@ -342,6 +346,9 @@ func (s Server) Env() []string {
 	}
 	if len(s.Players) > 0 {
 		env = append(env, "OPS="+s.Players[0])
+	}
+	if s.Seed != "" {
+		env = append(env, "SEED="+s.Seed)
 	}
 	env = append(env, s.Play.env()...)
 	switch s.Kind {

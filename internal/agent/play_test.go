@@ -36,7 +36,11 @@ func TestPlayRead(t *testing.T) {
 	w := setup(t)
 	w.k.data = t.TempDir()
 	s := sv("a", "amy", 2048)
+	s.Seed = "-12"
 	must(t, w.a.Create(ctx, s))
+	if p, err := w.a.Play(s.ID); err != nil || p.Seed != "-12" {
+		t.Error("開服時填的種子要看得到：", p, err)
+	}
 	read := func() spec.Play {
 		t.Helper()
 		p, err := w.a.Play(s.ID)

@@ -373,7 +373,7 @@ func (f *fake) SetAccess(_ context.Context, id string, ac spec.Access) (live boo
 func (f *fake) Play(_ context.Context, id string) (now spec.PlayNow, err error) {
 	on := true
 	err = f.with(id, func(b *box) error {
-		now = spec.PlayNow{Play: spec.Play{Difficulty: "easy", Mode: "survival", PVP: &on, Max: 20}.With(b.sv.Play), PVPLive: spec.PVPRule(b.sv.Version)}
+		now = spec.PlayNow{Play: spec.Play{Difficulty: "easy", Mode: "survival", PVP: &on, Max: 20}.With(b.sv.Play), Seed: b.sv.Seed, PVPLive: spec.PVPRule(b.sv.Version)}
 		return nil
 	})
 	return

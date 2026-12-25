@@ -152,6 +152,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     await level.getByLabel('普通').check();
     await p.getByLabel('貼模組包連結').check();
     check(await level.getByLabel('普通').isChecked() && await style.getByLabel('照模組包的').isChecked(), size + '｜換來換去，選過的還在');
+    await p.getByLabel('地圖種子').fill('Glacier');
     await p.getByRole('button', { name: '開伺服器' }).click();
     check(/EULA/.test(await p.getByRole('alert').innerText()), size + '｜沒勾 EULA 會提醒');
     await p.getByLabel(/EULA/).check();
@@ -227,6 +228,7 @@ const check = (ok, what) => { console.log((ok ? 'ok    ' : 'FAIL  ') + what); if
     // 遊戲設定：難度和模式馬上生效，人數要重開
     const playBox = p.locator('form', { has: p.getByRole('heading', { name: '遊戲設定' }) }), savePlay = playBox.locator('button');
     check(await savePlay.isDisabled() && await playBox.getByLabel('普通').isChecked() && await playBox.getByLabel('生存').isChecked() && await p.locator('#p-max').inputValue() === '20', size + '｜開服時選的難度有用上；沒動就不能按');
+    check(/地圖種子 1772835215/.test(await playBox.innerText()), size + '｜設定看得到開服時填的種子');
     await playBox.getByLabel('困難').check();
     await playBox.getByLabel('創造').check();
     check(await savePlay.innerText() === '儲存設定' && /不用重開/.test(await playBox.innerText()), size + '｜難度和模式不用重開');

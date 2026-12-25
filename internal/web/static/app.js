@@ -335,6 +335,9 @@ async function newPage() {
   const memHint = h('p', { class: 'hint' });
   const send = h('button', {}, '開伺服器');
   const dawn = h('p', { class: 'hint' }, '模組伺服器開久了會變慢，所以會先幫你排好每天清晨 5 點重開。開好後可以在「排程」拿掉，或換成別的時間。');
+  const seed = h('input', { id: 'seed', maxLength: 100, autocapitalize: 'none', autocomplete: 'off', spellcheck: false, placeholder: '-4172144997902289642' });
+  const seedBox = h('div', { class: 'field' }, h('label', { for: 'seed' }, '地圖種子（可以不填）'), seed,
+    h('p', { class: 'hint' }, '想玩某一張地圖就把它的種子貼過來，遊戲版本也要一樣。不填就是隨機的新地圖。開好以後不能改。'));
   // 沒選過的：模組包照它自己的，原版就是遊戲的預設。這兩種都不用送出去
   const chosen = {}, usual = { difficulty: 'easy', gamemode: 'survival' };
   const level = radios('difficulty', '難度', { '': '照模組包的', ...DIFFICULTY }, '', e => { chosen.difficulty = e.target.value; });
@@ -398,7 +401,7 @@ async function newPage() {
     verBox,
     h('div', { class: 'field' }, h('label', { for: 'name' }, '名字'), name, addr),
     ...accessBox,
-    level, style,
+    level, style, seedBox,
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'mem' }, '記憶體'), out.mem), mem, memHint),
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'cpu' }, 'CPU'), out.cpu), cpu),
     h('div', { class: 'field' }, h('div', { class: 'slide' }, h('label', { for: 'disk' }, '硬碟'), out.disk), disk, h('p', { class: 'hint' }, '原版 5 GB 就夠，模組包 10 GB 比較放心。')),
@@ -415,7 +418,7 @@ async function newPage() {
       const p = parse(pack.value), url = p?.url || pack.value.trim();
       const r = await api('/servers', { name: name.value.trim(), version: version.value.trim(),
         kind: vanilla() ? 'vanilla' : p?.kind || 'modrinth', pack: vanilla() ? '' : url,
-        ...access(), play: play(), mem_mb: +mem.value, cpu: +cpu.value, disk_gb: +disk.value, public: open.checked, eula: eula.checked });
+        ...access(), play: play(), seed: seed.value, mem_mb: +mem.value, cpu: +cpu.value, disk_gb: +disk.value, public: open.checked, eula: eula.checked });
       if (r.notice) toast(r.notice);
       location.hash = '#/s/' + r.id;
     } catch (x) { err.textContent = x.message; err.hidden = false; send.disabled = false; }
@@ -540,7 +543,7 @@ function serverPage(id) {
     pick('difficulty', '難度', DIFFICULTY, g.hardcore ? 'hard' : g.difficulty, g.hardcore, g.hardcore && '這台是極限模式，難度固定在困難。'),
     pick('mode', '遊戲模式', MODE, g.mode, false, '改了以後，每個人都會變成這個模式，之後進來的人也一樣。'),
     pick('pvp', '玩家能不能互打', { true: '可以', false: '不行' }, String(g.pvp)),
-    max.node, playHint, err, h('div', {}, playSend));
+    max.node, g.seed && h('p', { class: 'hint' }, `地圖種子 ${g.seed}`), playHint, err, h('div', {}, playSend));
     const val = name => form.querySelector(`[name=${name}]:checked`)?.value;
     const diff = () => {
       const now = { difficulty: g.hardcore ? g.difficulty : val('difficulty'), mode: val('mode'), pvp: val('pvp') === 'true', max: +max.input.value };

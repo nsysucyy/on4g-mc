@@ -28,7 +28,7 @@ func (a *Agent) Play(id string) (now spec.PlayNow, err error) {
 	if err != nil {
 		return now, err
 	}
-	now.Play, now.PVPLive = now.Play.With(r.Server.Play), spec.PVPRule(r.Server.Version)
+	now.Play, now.PVPLive, now.Seed = now.Play.With(r.Server.Play), spec.PVPRule(r.Server.Version), r.Server.Seed
 	return now, nil
 }
 

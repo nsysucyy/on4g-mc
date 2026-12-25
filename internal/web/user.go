@@ -225,6 +225,7 @@ func (s *Web) create(w http.ResponseWriter, r *http.Request, m me) {
 		Open    bool      `json:"open"`
 		Public  bool      `json:"public"`
 		Play    spec.Play `json:"play"` // 沒選的是空的，照模組包或遊戲原本的
+		Seed    string    `json:"seed"`
 		EULA    bool      `json:"eula"`
 	}
 	if err := decode(w, r, &in); err != nil {
@@ -237,7 +238,10 @@ func (s *Web) create(w http.ResponseWriter, r *http.Request, m me) {
 	}
 	sv := spec.Server{ID: newID(), Name: in.Name, Owner: m.Username, Kind: in.Kind, Version: in.Version, Pack: in.Pack,
 		MemMB: in.MemMB, DiskGB: in.DiskGB, CPU: in.CPU, Players: in.Players, Open: in.Open, Public: in.Public, Play: in.Play}
-	err := sv.Validate()
+	var err error
+	if sv.Seed, err = spec.Seed(in.Seed); err == nil {
+		err = sv.Validate()
+	}
 	switch {
 	case err != nil:
 	case sv.Kind != spec.Vanilla && sv.Pack == "":

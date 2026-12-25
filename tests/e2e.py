@@ -233,6 +233,8 @@ def whitelist():
         check("white-list=true" in prop(n) and "jeb_" in listed(n) and "Notch" not in listed(n), f"{n} 重開後名單是新的 {prop(n)} {listed(n)}")
 
 
+SEED = {"old": "Glacier", "mid": "-4172144997902289642", "newest": " Glacier "}
+REAL = {"old": "1772835215", "mid": "-4172144997902289642", "newest": "1772835215"}  # 遊戲裡 /seed 要看到的
 FIRST = {"old": {"difficulty": "normal"}, "mid": {"difficulty": "normal", "mode": "adventure"}}  # 開服時就選好的
 
 
@@ -256,6 +258,8 @@ def game():
         check(c == 200 and (r["difficulty"], r["mode"], r["pvp"], r["max"]) == (FIRST.get(n, {}).get("difficulty", "easy"), FIRST.get(n, {}).get("mode", "survival"), True, 20), f"{n} 現在的遊戲設定 {r}")
         if n != "old":  # 1.12.2 沒有查難度的指令，看設定檔
             check(("Normal" if n in FIRST else "Easy") in say(n, "difficulty"), f"{n} 開服時選的難度，遊戲裡也是 {say(n, 'difficulty')}")
+        if n in REAL:
+            check(r.get("seed") == REAL[n] and REAL[n] in say(n, "seed"), f"{n} 地圖種子 {r.get('seed')}｜{say(n, 'seed')}")
         f = subprocess.run(["docker", "exec", "mc-" + ids[n], "cat", "/data/server.properties"], capture_output=True, text=True).stdout.splitlines()
         want = {"old": ["difficulty=2", "gamemode=0"], "mid": ["difficulty=normal", "gamemode=adventure", "force-gamemode=true"]}.get(n, ["difficulty=easy", "gamemode=survival"])
         check(all(x in f for x in want), f"{n} 第一次開機的設定檔 {want}")
@@ -334,7 +338,7 @@ try:
     check(api("amy", "/api/apply", {"want": "測試", "people": 3, "ask": {"mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "申請")
     check(api("boss", "/api/admin/users/amy/approve", {"quota": {"mem_mb": 11264, "disk_gb": 15, "cpu": 4}})[0] == 200, "核准")
     for name, kind, version, pack in SERVERS:
-        c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": pack, "mem_mb": MEM.get(name, 3072), "disk_gb": 5, "cpu": 2 if name == "curse" else 1, "players": ["Notch"], "public": True, "eula": True, "play": FIRST.get(name, {})})
+        c, r = api("amy", "/api/servers", {"name": name, "kind": kind, "version": version, "pack": pack, "mem_mb": MEM.get(name, 3072), "disk_gb": 5, "cpu": 2 if name == "curse" else 1, "players": ["Notch"], "public": True, "eula": True, "play": FIRST.get(name, {}), "seed": SEED.get(name, "")})
         check(c == 200 and not r["notice"], f"建立 {name} {r}")
         ids[name] = r.get("id")
     left = set(ids)

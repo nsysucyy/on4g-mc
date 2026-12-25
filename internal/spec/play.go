@@ -16,8 +16,9 @@ type Play struct {
 // PlayNow 是現在的遊戲設定，每一項都有值。
 type PlayNow struct {
 	Play
-	Hardcore bool `json:"hardcore"` // 極限模式，難度固定在困難
-	PVPLive  bool `json:"pvp_live"` // 這個遊戲版本改互打不用重開
+	Seed     string `json:"seed,omitempty"` // 開服時填的地圖種子，不能改
+	Hardcore bool   `json:"hardcore"`       // 極限模式，難度固定在困難
+	PVPLive  bool   `json:"pvp_live"`       // 這個遊戲版本改互打不用重開
 }
 
 var (
