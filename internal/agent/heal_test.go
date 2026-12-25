@@ -339,7 +339,6 @@ func TestHealLeavesAlone(t *testing.T) {
 	}
 	for name, f := range cases {
 		w, s, _ := packed(t)
-		w.a.boot = time.Time{} // 測試機可能剛開機
 		w.d.log = badMod
 		f(w, s.ID)
 		w.a.Sample(ctx)

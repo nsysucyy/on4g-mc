@@ -223,6 +223,7 @@ func (w *world) open(t *testing.T) {
 	if w.a, err = New(ctx, w.cfg, w.d, w.k); err != nil {
 		t.Fatal(err)
 	}
+	w.a.boot = time.Time{} // 測試機可能剛開機，不能拿它的開機時間來比
 }
 
 func (w *world) routes() string { b, _ := os.ReadFile(w.cfg.Routes); return string(b) }
