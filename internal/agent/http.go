@@ -138,6 +138,19 @@ func Handler(a *Agent) http.Handler {
 		}
 		reply(w, map[string]bool{"live": live}, err)
 	})
+	each("GET /v1/servers/{id}/play", func(w http.ResponseWriter, r *http.Request, id string) {
+		now, err := a.Play(id)
+		reply(w, now, err)
+	})
+	each("POST /v1/servers/{id}/play", func(w http.ResponseWriter, r *http.Request, id string) {
+		var to spec.Play
+		err := decode(r, &to)
+		live, restarted := false, false
+		if err == nil {
+			live, restarted, err = a.SetPlay(r.Context(), id, to)
+		}
+		reply(w, map[string]bool{"live": live, "restarted": restarted}, err)
+	})
 	each("POST /v1/servers/{id}/size", func(w http.ResponseWriter, r *http.Request, id string) {
 		var to spec.Size
 		err := decode(r, &to)

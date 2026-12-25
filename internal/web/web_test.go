@@ -144,6 +144,16 @@ func (f *fakeAPI) Resize(ctx context.Context, id string, to spec.Size) (bool, er
 	return f.st[id].State == "running", f.do(ctx, fmt.Sprintf("resize %d %g", to.MemMB, to.CPU), id)
 }
 
+func (f *fakeAPI) Play(ctx context.Context, id string) (spec.PlayNow, error) {
+	on := true
+	return spec.PlayNow{Play: spec.Play{Difficulty: "easy", Mode: "survival", PVP: &on, Max: 20}}, f.do(ctx, "play", id)
+}
+
+func (f *fakeAPI) SetPlay(ctx context.Context, id string, to spec.Play) (bool, bool, error) {
+	b, _ := json.Marshal(to)
+	return to.Max == 0, to.Max != 0, f.do(ctx, "setplay "+string(b), id)
+}
+
 type fakeSSO map[string]sso.Who
 
 func (f fakeSSO) Lookup(_ context.Context, tok string) sso.Who { return f[tok] }
@@ -1172,6 +1182,51 @@ func TestResize(t *testing.T) {
 	log := fmt.Sprint(s.ok("boss", "GET", "/api/admin/overview", "")["audit"])
 	if !strings.Contains(log, "resize") || !strings.Contains(log, "4 → 10 GB") {
 		t.Error("要留紀錄：", log)
+	}
+}
+
+func TestPlay(t *testing.T) {
+	s := setup(t)
+	s.approve("amy")
+	s.approve("bob")
+	id := s.create("amy", "one")
+	path := "/api/servers/" + id + "/play"
+	if m := s.ok("amy", "GET", path, ""); m["difficulty"] != "easy" || m["mode"] != "survival" || m["pvp"] != true || m["max"] != 20.0 || m["pvp_live"] != false {
+		t.Error(m)
+	}
+	if m := s.ok("amy", "POST", path, `{"difficulty":"hard","pvp":false}`); m["live"] != true || m["restarted"] != false {
+		t.Error(m)
+	}
+	if m := s.ok("boss", "POST", path, `{"mode":"creative","max":8}`); m["restarted"] != true {
+		t.Error("管理員也能改；要重開的畫面要知道", m)
+	}
+	s.api.mu.Lock()
+	calls := fmt.Sprint(s.api.calls)
+	s.api.mu.Unlock()
+	if !strings.Contains(calls, `{"difficulty":"hard","pvp":false}`) || !strings.Contains(calls, `{"mode":"creative","max":8}`) {
+		t.Error("只送有改的：", calls)
+	}
+	for _, in := range []string{`{}`, `x`, `{"mode":"spectator"}`, `{"max":101}`, `{"max":-1}`, `{"difficulty":"hard\\nop x"}`, `{"seed":"1"}`} {
+		if c, _ := s.call("amy", "POST", path, in); c != 400 {
+			t.Error(in, c)
+		}
+	}
+	for _, way := range []string{"GET", "POST"} {
+		if c, _ := s.call("bob", way, path, `{"max":8}`); c != 404 {
+			t.Error("別人的看不到也不能改：", way, c)
+		}
+	}
+	s.api.fail[`setplay {"max":9}`] = agentclient.ErrBusy
+	if c, _ := s.call("amy", "POST", path, `{"max":9}`); c != 409 {
+		t.Error(c)
+	}
+	s.ok("boss", "POST", "/api/admin/users/amy/suspend", `{"reason":"x"}`)
+	if c, _ := s.call("amy", "POST", path, `{"mode":"adventure"}`); c != 403 {
+		t.Error("停權的不能改：", c)
+	}
+	log := fmt.Sprint(s.ok("boss", "GET", "/api/admin/overview", "")["audit"])
+	if !strings.Contains(log, "難度困難、不能互打") || !strings.Contains(log, "創造模式、最多 8 人") || strings.Contains(log, "最多 9 人") {
+		t.Error("改成功的才留紀錄：", log)
 	}
 }
 

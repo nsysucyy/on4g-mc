@@ -110,6 +110,7 @@ type usage struct {
 	clockEmpty  bool      // 上次對時的時候有沒有人在玩
 	ms          int
 	checked     int64
+	ruled       int64  // 這次開機（開始時間）說過互打的規則了
 	up          int64  // 這次開機（開始時間）有開好過
 	looked      int64  // 這次開機（開始時間）的失敗原因看過了
 	dead        string // 說自己當掉時的紀錄，和從什麼時候起沒再變
@@ -893,6 +894,7 @@ func (a *Agent) Sample(ctx context.Context) {
 	var wg sync.WaitGroup
 	for id, st := range l {
 		wg.Go(func() { a.ask(ctx, id, st) })
+		wg.Go(func() { a.rules(ctx, id, st) })
 		if st.StartedAt == 0 {
 			continue
 		}

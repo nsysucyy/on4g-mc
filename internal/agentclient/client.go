@@ -39,6 +39,8 @@ type API interface {
 	Download(ctx context.Context, id string, at int64, method string, h http.Header) (*http.Response, error)
 	SetAccess(ctx context.Context, id string, ac spec.Access) (live bool, err error) // live：已經生效，不用重開
 	Resize(ctx context.Context, id string, to spec.Size) (restarted bool, err error) // 開著的會自己重開
+	Play(ctx context.Context, id string) (spec.PlayNow, error)
+	SetPlay(ctx context.Context, id string, to spec.Play) (live, restarted bool, err error) // 改遊戲設定，只動有給的
 }
 
 var (
@@ -168,6 +170,17 @@ func (c *Client) Resize(ctx context.Context, id string, to spec.Size) (bool, err
 	var out struct{ Restarted bool }
 	err := c.call(ctx, "POST", one(id, "/size"), to, &out)
 	return out.Restarted, err
+}
+
+func (c *Client) Play(ctx context.Context, id string) (now spec.PlayNow, err error) {
+	err = c.call(ctx, "GET", one(id, "/play"), nil, &now)
+	return
+}
+
+func (c *Client) SetPlay(ctx context.Context, id string, to spec.Play) (live, restarted bool, err error) {
+	var out struct{ Live, Restarted bool }
+	err = c.call(ctx, "POST", one(id, "/play"), to, &out)
+	return out.Live, out.Restarted, err
 }
 
 func (c *Client) Update(ctx context.Context, id, file string) error {

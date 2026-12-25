@@ -233,6 +233,46 @@ def whitelist():
         check("white-list=true" in prop(n) and "jeb_" in listed(n) and "Notch" not in listed(n), f"{n} 重開後名單是新的 {prop(n)} {listed(n)}")
 
 
+def game():
+    """遊戲設定：難度和模式馬上生效；人數和舊版的互打要重開；重開後都還在"""
+    def path(n): return f"/api/servers/{ids[n]}/play"
+    def say(n, line):
+        for _ in range(8):
+            c, r = api("amy", f"/api/servers/{ids[n]}/command", {"line": line})
+            if c == 200:
+                return r["output"]
+            time.sleep(1)
+        return "沒有回應"
+    def ready():
+        t = time.time()
+        time.sleep(4)
+        while time.time() - t < 200 and any(v["state"] != "running" for v in api("amy", "/api/servers")[1]["servers"]):
+            time.sleep(2)
+    for n in ids:
+        c, r = api("amy", path(n))
+        check(c == 200 and (r["difficulty"], r["mode"], r["pvp"], r["max"]) == ("easy", "survival", True, 20), f"{n} 現在的遊戲設定 {r}")
+        c, r = api("amy", path(n), {"difficulty": "hard", "mode": "creative"})
+        check(c == 200 and r == {"live": True, "restarted": False}, f"{n} 難度和模式馬上生效 {r}")
+        if n != "old":  # 1.12.2 沒有查難度的指令
+            check("Hard" in say(n, "difficulty"), f"{n} 遊戲裡真的變困難 {say(n, 'difficulty')}")
+    c, r = api("amy", path("newest"), {"pvp": False})
+    check(r == {"live": True, "restarted": False} and "false" in say("newest", "gamerule pvp"), f"新版關掉互打不用重開 {r} {say('newest', 'gamerule pvp')}")
+    say("newest", "gamerule pvp true")  # 等一下重開要自己改回來
+    for n, to in (("old", {"pvp": False}), ("mid", {"pvp": False, "max": 8}), ("newest", {"max": 8})):
+        c, r = api("amy", path(n), to)
+        check(r == {"live": False, "restarted": True}, f"{n} 要重開的有說 {r}")
+    ready()
+    for n in ids:
+        f = subprocess.run(["docker", "exec", "mc-" + ids[n], "cat", "/data/server.properties"], capture_output=True, text=True).stdout.splitlines()
+        want = ["difficulty=3", "gamemode=1", "pvp=false"] if n == "old" else ["difficulty=hard", "gamemode=creative", "max-players=8"] + (["pvp=false"] if n == "mid" else [])
+        check(all(x in f for x in want + ["force-gamemode=true"]), f"{n} 重開後還在 {want}")
+        if n != "old":
+            check("Hard" in say(n, "difficulty") and "8" in say(n, "list"), f"{n} 遊戲裡也是 {say(n, 'difficulty')}｜{say(n, 'list')}")
+    time.sleep(6)
+    check("false" in say("newest", "gamerule pvp"), f"新版每次開好都會再關一次互打 {say('newest', 'gamerule pvp')}")
+    say("newest", "gamerule pvp true")  # 接下來的備份裡是「可以互打」，還原後要自己關掉
+
+
 for x in ("mcagent", "mcweb"):  # 每次都重編，不然會測到上次的舊程式
     subprocess.run(["go", "build", "-o", str(BIN / x), "./cmd/" + x], check=True, cwd=pathlib.Path(__file__).parent.parent, env=os.environ | {"CGO_ENABLED": "0"})
 
@@ -279,8 +319,12 @@ try:
             files(n)
         bundle("modrinth", True)
     else:
+        game()
         bundle("mid", True)
         backups(["old", "newest"])
+        time.sleep(6)
+        c, r = api("amy", f"/api/servers/{ids['newest']}/command", {"line": "gamerule pvp"})
+        check("false" in r.get("output", ""), f"還原舊世界後，互打還是關著 {r}")
     idle = [socket.create_connection(("127.0.0.1", 25570)) for _ in range(12)]  # 有人掃 port
     t = time.time()
     check(ping(name + ".mc.onlte.com") == name and time.time() - t < 2, f"旁邊有 12 個閒置連線，照樣馬上連到（{time.time() - t:.1f} 秒）")

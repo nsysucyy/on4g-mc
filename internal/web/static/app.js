@@ -416,6 +416,7 @@ async function newPage() {
   api('/servers').then(d => { if (!d.notice) { free = d.free_mb; sync(); } }, () => {});
 }
 
+const DIFFICULTY = { peaceful: '和平', easy: '簡單', normal: '普通', hard: '困難' }, MODE = { survival: '生存', creative: '創造', adventure: '冒險' };
 const KIND = { vanilla: '原版', forge: 'Forge', neoforge: 'NeoForge', fabric: 'Fabric', modrinth: 'Modrinth 模組包', curseforge: 'CurseForge 模組包' };
 
 function serverPage(id) {
@@ -495,6 +496,56 @@ function serverPage(id) {
     !me.admin && h('p', { class: 'hint' }, full ? '額度已經用滿了，不能再加大。' : '拉到底是你剩下的額度。', pending() ? '申請更多的還在等審核。' : h('a', { href: '#/apply' }, '申請更多')),
     sizeHint, err, h('div', {}, sizeSend));
   }
+  // 遊戲設定：沒改過的照伺服器自己的設定檔，所以要另外問；開關機以後設定檔可能變了，再問一次
+  const [playBox, setPlay] = slot('access');
+  let game, asked, touched = false;
+  const playSend = h('button', {}), playHint = h('p', { class: 'hint' });
+  let playNote = () => {};
+  async function askPlay(v) {
+    if (asked === v.state || touched || ['suspended', 'unknown'].includes(v.state)) return;
+    asked = v.state;
+    const mine = token;
+    try { game = await api(`/servers/${id}/play`); } catch { asked = null; return; } // 5 秒後再問
+    if (mine === token && !touched) setPlay(JSON.stringify(game), () => playForm(game));
+  }
+  function playForm(g) {
+    const pick = (name, title, opts, value, off, hint) => h('fieldset', { disabled: off }, h('legend', {}, title), h('div', { class: Object.keys(opts).length > 3 ? 'pick even' : 'pick' },
+      Object.entries(opts).map(([k, text]) => h('label', {}, h('input', { type: 'radio', name, value: k, checked: k === value, onchange: () => playNote(last) }), text))), hint && h('p', { class: 'hint' }, hint));
+    const max = slide('p-max', '最多幾個人同時在線', 1, Math.max(50, g.max), 1, g.max, n => n + ' 人');
+    max.input.addEventListener('input', () => playNote(last));
+    const err = h('p', { class: 'alert', role: 'alert', hidden: true });
+    const form = h('form', { onsubmit: async e => {
+      e.preventDefault();
+      err.hidden = true;
+      playSend.disabled = true;
+      try {
+        const r = await api(`/servers/${id}/play`, diff());
+        toast(r.restarted ? '改好了，正在重開' : r.live ? '改好了，已經生效' : '改好了，下次開機生效');
+        touched = false;
+        asked = null;
+        await load();
+      } catch (x) { err.textContent = x.message; err.hidden = false; playNote(last); }
+    } }, h('h2', {}, '遊戲設定'),
+    pick('difficulty', '難度', DIFFICULTY, g.hardcore ? 'hard' : g.difficulty, g.hardcore, g.hardcore && '這台是極限模式，難度固定在困難。'),
+    pick('mode', '遊戲模式', MODE, g.mode, false, '改了以後，每個人都會變成這個模式，之後進來的人也一樣。'),
+    pick('pvp', '玩家能不能互打', { true: '可以', false: '不行' }, String(g.pvp)),
+    max.node, playHint, err, h('div', {}, playSend));
+    const val = name => form.querySelector(`[name=${name}]:checked`)?.value;
+    const diff = () => {
+      const now = { difficulty: g.hardcore ? g.difficulty : val('difficulty'), mode: val('mode'), pvp: val('pvp') === 'true', max: +max.input.value };
+      return Object.fromEntries(Object.entries(now).filter(([k, x]) => x !== undefined && x !== g[k]));
+    };
+    let last;
+    playNote = v => {
+      last = v;
+      const d = diff(), again = up(v) && ('max' in d || 'pvp' in d && !g.pvp_live);
+      touched = Object.keys(d).length > 0;
+      playSend.disabled = !touched;
+      playSend.textContent = again ? '儲存並重開' : '儲存設定';
+      playHint.textContent = !up(v) ? '下次開機就會用新的設定。' : again ? '這項要重開才會生效。世界會先存好，正在玩的人會斷線幾分鐘。' : '存好馬上生效，不用重開。';
+    };
+    return form;
+  }
   let all; // 模組包出過的每一版；還沒問到是 undefined
   const change = (path, body, said) => api(`/servers/${id}/${path}`, body).then(() => { toast(said); return load(); }, e => toast(e.message));
   // versions 是模組包的版本：鎖在裝好的那一版，有新的由主人決定要不要換
@@ -556,6 +607,7 @@ function serverPage(id) {
     line.disabled = sendBtn.disabled = v.state !== 'running';
     setSize(JSON.stringify([v.mem_mb, v.cpu, v.limit]), () => sizeForm(v));
     sizeNote(v);
+    askPlay(v).then(() => { if (mine === token) playNote(v); });
     const s = v.backups, still = ['suspended', 'installing', 'unknown'].includes(v.state), wait = still || !!s.job || v.bundle?.state === 'packing';
     const back = b => sure(`換回${dayTime(b.at).replace(/^\d/, ' $&')} 的世界`, (off ? '' : '伺服器會先關機，正在玩的人會斷線，換好再自己開回來。') + '這個時間以後蓋的東西都會不見。現在的世界會先另存一份，後悔了可以再換回來。',
       () => api(`/servers/${id}/restore`, { at: b.at }).then(load, e => toast(e.message)), '還原');
@@ -591,7 +643,7 @@ function serverPage(id) {
         c.disabled = false;
       } }); return h('div', { class: 'agree' }, c, h('label', { for: path }, label)); };
       const whose = v.owner === me.username ? '我' : '主人';
-      setBox.prepend(sizeBox, verBox, h('div', { class: 'access' }, h('div', {},
+      setBox.prepend(playBox, sizeBox, verBox, h('div', { class: 'access' }, h('div', {},
         tick('public', 'public', v.public, '公開狀態頁，不用登入就能看', '狀態頁公開了', '狀態頁關掉了'),
         tick('alert', 'on', !v.mute, `出錯時寄信給${whose}`, '出錯時會寄信', '出錯時不會寄信'),
         h('p', { class: 'hint' }, '同一次出錯只寄一封。休眠和自己關機不會寄。'))));
@@ -746,7 +798,7 @@ function sure(title, text, yes, label = '刪除', cls = 'danger') {
 }
 
 // ---- 管理
-const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', alert: '改出錯通知', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', resize: '改大小', update: '更新模組包', rollback: '換回上一版', delete: '刪除', undelete: '還原', command: '下指令' };
+const DID = { wake: '叫醒', upload: '上傳檔案到', unfile: '刪除檔案', bundle: '打包', backup: '備份世界', restore: '還原世界', download: '下載', public: '改狀態頁', alert: '改出錯通知', auto: '自動核准', setauto: '改免申請額度', access: '改誰可以進', apply: '申請', approve: '核准', deny: '退回', suspend: '停權', resume: '恢復', quota: '調整額度', create: '建立', start: '開機', stop: '關機', restart: '重開', resize: '改大小', play: '改遊戲設定', update: '更新模組包', rollback: '換回上一版', delete: '刪除', undelete: '還原', command: '下指令' };
 let n = 0;
 function quotaForm(q) {
   const f = (label, value, step) => { const id = 'q' + ++n, i = h('input', { id, type: 'number', min: '0', step, inputmode: 'decimal', value: String(value) }); return [i, h('div', { class: 'field' }, h('label', { for: id }, label), i)]; };

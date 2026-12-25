@@ -366,6 +366,29 @@ func (f *fake) SetAccess(_ context.Context, id string, ac spec.Access) (live boo
 	return
 }
 
+func (f *fake) Play(_ context.Context, id string) (now spec.PlayNow, err error) {
+	on := true
+	err = f.with(id, func(b *box) error {
+		now = spec.PlayNow{Play: spec.Play{Difficulty: "easy", Mode: "survival", PVP: &on, Max: 20}.With(b.sv.Play), PVPLive: spec.PVPRule(b.sv.Version)}
+		return nil
+	})
+	return
+}
+
+func (f *fake) SetPlay(ctx context.Context, id string, to spec.Play) (live, again bool, err error) {
+	err = f.with(id, func(b *box) error {
+		on := b.state != "stopped" && b.state != "error"
+		again = on && (to.Max != 0 || to.PVP != nil && !spec.PVPRule(b.sv.Version))
+		live = b.state == "running" && !again
+		b.sv.Play = b.sv.Play.With(to)
+		return nil
+	})
+	if again {
+		err = f.Restart(ctx, id)
+	}
+	return
+}
+
 func (f *fake) Resize(ctx context.Context, id string, to spec.Size) (on bool, err error) {
 	err = f.with(id, func(b *box) error {
 		on = b.state != "stopped" && b.state != "error"
